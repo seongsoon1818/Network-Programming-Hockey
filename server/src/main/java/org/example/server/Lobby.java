@@ -167,15 +167,15 @@ final class Lobby implements Runnable {
         }
         Room room = rooms.get(code.strip().toUpperCase(Locale.ROOT));
         if (room == null) {
-            fail(player.connection, Protocol.JOIN_ROOM, RoomFailReason.NOT_FOUND);
+            rejectLobbyJoin(player, RoomFailReason.NOT_FOUND);
             return;
         }
         if (room.started()) {
-            fail(player.connection, Protocol.JOIN_ROOM, RoomFailReason.STARTED);
+            rejectLobbyJoin(player, RoomFailReason.STARTED);
             return;
         }
         if (room.guest != null) {
-            fail(player.connection, Protocol.JOIN_ROOM, RoomFailReason.FULL);
+            rejectLobbyJoin(player, RoomFailReason.FULL);
             return;
         }
         // 마지막 자리 검사와 배정이 한 이벤트 안에서 끝난다.
@@ -184,6 +184,12 @@ final class Lobby implements Runnable {
         player.room = room;
         room.broadcast();
         publishRooms();
+    }
+
+    private void rejectLobbyJoin(PlayerSession player, RoomFailReason reason) {
+        // 같은 로비 이벤트에서 실패 이유를 먼저 보내고 현재 목록을 이어서 보낸다.
+        fail(player.connection, Protocol.JOIN_ROOM, reason);
+        player.connection.send(roomList());
     }
 
     private Room requireRoom(PlayerSession player, String command) {

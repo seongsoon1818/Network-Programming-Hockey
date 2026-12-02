@@ -97,12 +97,15 @@ public final class LobbySelfTest {
             host.send(new Ready(true));
             host.failure("READY", RoomFailReason.GUEST_ONLY);
             guest.send(new JoinRoom("XXXXX"));
-            guest.failure("JOIN_ROOM", RoomFailReason.NOT_FOUND);
+            guest.joinFailureList(RoomFailReason.NOT_FOUND)
+                    .rooms().stream().filter(r -> r.code().equals(code)).findFirst()
+                    .orElseThrow(() -> new AssertionError("없는 코드로 입장 실패 후 공개 방 목록"));
             guest.send(new JoinRoom(" " + code.toLowerCase(Locale.ROOT) + " "));
             sameRoom(host, guest, r -> r.members().size() == 2);
             observer.listWith(list -> list.rooms().stream().anyMatch(r -> r.code().equals(code) && r.playerCount() == 2));
             observer.send(new JoinRoom(code));
-            observer.failure("JOIN_ROOM", RoomFailReason.FULL);
+            check(observer.joinFailureList(RoomFailReason.FULL).rooms().stream()
+                    .anyMatch(r -> r.code().equals(code) && r.playerCount() == 2), "만석 상태를 포함한 갱신 목록");
             guest.send(new JoinRoom(code));
             guest.failure("JOIN_ROOM", RoomFailReason.ALREADY_IN_ROOM);
             guest.send(new Settings(7, false));
@@ -147,7 +150,8 @@ public final class LobbySelfTest {
             guest.send(new Ready(false));
             guest.failure("READY", RoomFailReason.STARTED);
             observer.send(new JoinRoom(code));
-            observer.failure("JOIN_ROOM", RoomFailReason.STARTED);
+            check(observer.joinFailureList(RoomFailReason.STARTED).rooms().stream()
+                    .noneMatch(r -> r.code().equals(code)), "경기 중인 방을 제외한 갱신 목록");
 
             check(host.next(State.class).ackSeq() == -1 && guest.next(State.class).ackSeq() == -1, "초기 입력 번호");
             host.send(new Input(5, 100, 900));
@@ -166,6 +170,8 @@ public final class LobbySelfTest {
             GameOver over = new GameOver(0, 0, 0, GameOverReason.FORFEIT);
             check(host.next(GameOver.class).equals(over) && guest.next(GameOver.class).equals(over), "게스트 기권");
             sameRoom(host, guest, r -> !r.started() && !r.members().get(1).ready());
+            observer.listWith(list -> list.rooms().stream()
+                    .anyMatch(r -> r.code().equals(code) && r.playerCount() == 2));
 
             guest.send(new Ready(true));
             sameRoom(host, guest, r -> r.members().get(1).ready());
@@ -185,7 +191,8 @@ public final class LobbySelfTest {
             guest.next(RoomLeft.class);
             observer.listWith(list -> list.rooms().stream().noneMatch(r -> r.code().equals(code)));
             observer.send(new JoinRoom(code));
-            observer.failure("JOIN_ROOM", RoomFailReason.NOT_FOUND);
+            check(observer.joinFailureList(RoomFailReason.NOT_FOUND).rooms().stream()
+                    .noneMatch(r -> r.code().equals(code)), "삭제된 방을 제외한 갱신 목록");
             observer.send(new LeaveRoom());
             observer.failure("LEAVE_ROOM", RoomFailReason.NOT_IN_ROOM);
         }
@@ -347,6 +354,13 @@ public final class LobbySelfTest {
 
         void failure(String command, RoomFailReason reason) throws IOException {
             check(next(RoomFailed.class).equals(new RoomFailed(command, reason)), command + " 실패 사유 " + reason);
+        }
+
+        RoomList joinFailureList(RoomFailReason reason) throws IOException {
+            failure("JOIN_ROOM", reason);
+            Reply reply = read();
+            check(reply instanceof RoomList, "입장 실패 직후 목록 갱신: " + reply);
+            return (RoomList) reply;
         }
 
         void listWith(Predicate<RoomList> condition) throws IOException {
