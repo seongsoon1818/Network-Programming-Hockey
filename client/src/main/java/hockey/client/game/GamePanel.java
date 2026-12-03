@@ -8,6 +8,7 @@ import javax.swing.JLabel;
 import javax.swing.JPanel;
 import javax.swing.Timer;
 import java.awt.BorderLayout;
+import java.awt.Color;
 import java.awt.Toolkit;
 
 import static hockey.common.physics.PhysicsConstants.DT;
@@ -22,11 +23,14 @@ import static hockey.common.physics.PhysicsConstants.TICK_RATE;
  */
 public final class GamePanel extends JPanel {
     private static final long FRAME_NANOS = 1_000_000_000L / TICK_RATE;
+    /** 연결 상태 글자를 바꾸는 간격(틱). 매 프레임 바꾸면 글자가 떨려 읽기 어렵다. */
+    private static final int NET_INFO_TICKS = TICK_RATE / 2;
     /** 창이 멈췄다 돌아왔을 때 한꺼번에 따라잡는 틱 수의 상한. */
     private static final double MAX_CATCH_UP = 0.25;
 
     private final GameView view = new GameView();
     private final JLabel titleLabel = new JLabel(" ");
+    private final JLabel netLabel = new JLabel("");
     private final Timer timer = new Timer(4, e -> onTimer());
     private final GameState previous = new GameState();
     private final double[] target = new double[2];
@@ -44,8 +48,14 @@ public final class GamePanel extends JPanel {
         JButton exitButton = new JButton("나가기");
         exitButton.setFocusable(false);
         exitButton.addActionListener(e -> onExit.run());
+        netLabel.setForeground(Color.GRAY);
+        netLabel.setBorder(BorderFactory.createEmptyBorder(0, 0, 0, 12));
+        JPanel right = new JPanel(new BorderLayout());
+        right.setOpaque(false);
+        right.add(netLabel, BorderLayout.CENTER);
+        right.add(exitButton, BorderLayout.EAST);
         bar.add(titleLabel, BorderLayout.CENTER);
-        bar.add(exitButton, BorderLayout.EAST);
+        bar.add(right, BorderLayout.EAST);
         add(bar, BorderLayout.NORTH);
         add(view, BorderLayout.CENTER);
     }
@@ -54,6 +64,7 @@ public final class GamePanel extends JPanel {
     public void start(Match newMatch, String title) {
         match = newMatch;
         titleLabel.setText(title);
+        netLabel.setText("");
         view.setMatch(newMatch);
         previous.copyFrom(newMatch.state());
         pending = 0;
@@ -81,6 +92,9 @@ public final class GamePanel extends JPanel {
             match.tick(target[0], target[1]);
             pending -= DT;
             tickCount++;
+            if (tickCount % NET_INFO_TICKS == 0) {
+                updateNetInfo();
+            }
         }
         if (now - nextPaintNanos >= 0) {
             // 타이머는 4~5ms 단위로만 울려 프레임 시각이 조금씩 늦는다. 다음 프레임 시각을 "지금 + 1/60초"가
@@ -94,6 +108,19 @@ public final class GamePanel extends JPanel {
             Toolkit.getDefaultToolkit().sync();
             frameCount++;
         }
+    }
+
+    private void updateNetInfo() {
+        String info = match.netInfo();
+        String text = info == null ? "" : info;
+        if (!text.equals(netLabel.getText())) {
+            netLabel.setText(text);
+        }
+    }
+
+    /** 위 막대에 띄운 연결 상태 글자(테스트용). */
+    String netInfoText() {
+        return netLabel.getText();
     }
 
     /** 시작 후 진행한 틱 수(측정용). */

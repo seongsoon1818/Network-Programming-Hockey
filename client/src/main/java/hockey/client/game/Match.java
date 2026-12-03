@@ -35,6 +35,11 @@ public interface Match {
         return null;
     }
 
+    /** 화면 위 막대 오른쪽에 작게 띄울 연결 상태(예: 지연·보정 크기). 없으면 null. */
+    default String netInfo() {
+        return null;
+    }
+
     /** 경기장을 클릭했을 때(예: 끝난 연습 판 다시 시작). */
     default void onClick() {}
 }
