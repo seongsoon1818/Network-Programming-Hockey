@@ -28,6 +28,7 @@ public final class NetworkMatch implements Match {
     private final int targetScore;
     private final Link link;
     private final Predictor predictor;
+    private final NetStats stats = new NetStats();
     /** 마지막으로 받은 서버 상태. 아직 없으면 null. */
     private MatchSnapshot latest;
     private boolean over;
@@ -68,6 +69,18 @@ public final class NetworkMatch implements Match {
         }
         predictor.onSnapshot(snapshot, ackSeq);
         latest = snapshot;
+        // 서버가 아직 반영하지 않은 내 입력 개수 = 입력을 보내고 결과를 받기까지 걸린 틱 수
+        stats.record(ackSeq < 0 ? -1 : predictor.inputCount() - 1 - ackSeq, predictor.lastCorrection());
+    }
+
+    /** 지연·보정 측정값. */
+    public NetStats stats() {
+        return stats;
+    }
+
+    @Override
+    public String netInfo() {
+        return isFinished() ? null : stats.line();
     }
 
     /** 게임이 끝났다. 이후의 상태·입력은 무시한다. */
