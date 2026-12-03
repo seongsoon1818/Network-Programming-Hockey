@@ -158,9 +158,6 @@ public final class ClientFrame extends JFrame {
                     pendingInvitee = null;
                 }
                 showRoomError(m.reason());
-                if (m.command().equals(Protocol.JOIN_ROOM)) {
-                    sendRequest(new ListRooms());
-                }
             }
             case GameStart m -> startOnlineGame(m);
             case State m -> {
