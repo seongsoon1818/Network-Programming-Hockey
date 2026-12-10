@@ -25,13 +25,24 @@ public final class MessageCodecSelfTest {
         repliesRoundTrip();
         stateLayout();
         unknownValues();
+        oldConstructorsUseClassicMap();
         System.out.println("MessageCodecSelfTest: 모두 통과");
+    }
+
+    /** 맵 필드가 생기기 전의 생성자는 기본 맵으로 만든다(서버가 맵을 넣기 전까지 쓰는 경로). */
+    private static void oldConstructorsUseClassicMap() {
+        check(new CreateRoom(5, true).map().equals("CLASSIC"), "CREATE_ROOM 기본 맵");
+        check(new Settings(5, true).map().equals("CLASSIC"), "SETTINGS 기본 맵");
+        check(new RoomUpdate("AB12", 5, true, false, List.of()).map().equals("CLASSIC"), "ROOM_UPDATE 기본 맵");
+        check(new RoomInfo("AB12", "chan", 5, 1).map().equals("CLASSIC"), "ROOM_LIST 기본 맵");
+        check(new GameStart("AB12", 0, 5).map().equals("CLASSIC"), "GAME_START 기본 맵");
     }
 
     private static void requestsRoundTrip() throws IOException {
         List<Request> requests = List.of(
-                new Hello("chan"), new Quit(), new CreateRoom(5, false), new JoinRoom("K7Q2M"), new ListRooms(),
-                new Ready(true), new Settings(7, true), new Start(), new LeaveRoom(),
+                new Hello("chan"), new Quit(), new CreateRoom(5, false), new CreateRoom(3, true, "BUMPER"),
+                new CreateRoom(5, true, "NOPE"), new JoinRoom("K7Q2M"), new ListRooms(),
+                new Ready(true), new Settings(7, true), new Settings(10, false, "FORTRESS"), new Start(), new LeaveRoom(),
                 new Kick("bob"), new Invite("밥_2"), new InviteReply("chan", true), new InviteReply("chan", false),
                 new Input(0, 300.0, 900.0), new Input(Integer.MAX_VALUE, 0.25, 999.75), new LeaveGame());
         for (Request request : requests) {
@@ -52,12 +63,14 @@ public final class MessageCodecSelfTest {
                 new Welcome("token"), new HelloFailed(HelloFailReason.INVALID_NICKNAME),
                 new RoomUpdate("K7Q2M", 5, false, true,
                         List.of(new RoomMember("chan", true, false), new RoomMember("bob", false, true))),
-                new RoomList(List.of(new RoomInfo("K7Q2M", "chan", 5, 1))), new RoomLeft(),
+                new RoomUpdate("HKY1", 7, true, "FORTRESS", false, List.of(new RoomMember("chan", true, false))),
+                new RoomList(List.of(new RoomInfo("K7Q2M", "chan", 5, 1), new RoomInfo("HKY1", "bob", 3, "BUMPER", 2))),
+                new RoomLeft(),
                 new RoomFailed(Protocol.JOIN_ROOM, RoomFailReason.FULL),
                 new RoomFailed(Protocol.INVITE, RoomFailReason.USER_BUSY),
                 new RoomFailed(Protocol.INVITE_REPLY, RoomFailReason.NO_SUCH_INVITE),
                 new RoomFailed(Protocol.KICK, RoomFailReason.NO_SUCH_USER),
-                new GameStart("K7Q2M", 1, 5),
+                new GameStart("K7Q2M", 1, 5), new GameStart("HKY1", 0, 3, "BUMPER"),
                 new UserList(List.of()), new UserList(List.of("chan", "bob", "하키왕")),
                 new Invited("chan", 15),
                 new InviteResult("bob", InviteOutcome.ACCEPTED), new InviteResult("bob", InviteOutcome.DECLINED),
