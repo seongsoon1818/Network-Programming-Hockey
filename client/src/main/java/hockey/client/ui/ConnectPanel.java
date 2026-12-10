@@ -2,6 +2,7 @@ package hockey.client.ui;
 
 import hockey.client.net.Connection;
 import hockey.client.net.Connection.HelloResult;
+import hockey.common.physics.GameMap;
 import hockey.common.protocol.Message.HelloFailReason;
 import hockey.common.protocol.Nicknames;
 import hockey.common.protocol.Protocol;
@@ -12,6 +13,7 @@ import javax.swing.JLabel;
 import javax.swing.JPanel;
 import javax.swing.JTextField;
 import javax.swing.SwingWorker;
+import java.awt.BorderLayout;
 import java.awt.Color;
 import java.awt.Font;
 import java.awt.GridBagConstraints;
@@ -35,7 +37,7 @@ final class ConnectPanel extends JPanel {
     /**
      * @param onPractice 서버 없이 연습 모드를 시작할 때 부른다.
      */
-    ConnectPanel(Consumer<Connection> onConnected, Runnable onPractice) {
+    ConnectPanel(Consumer<Connection> onConnected, Consumer<GameMap> onPractice) {
         this.onConnected = onConnected;
         setLayout(new GridBagLayout());
         setBorder(BorderFactory.createEmptyBorder(24, 32, 24, 32));
@@ -62,8 +64,12 @@ final class ConnectPanel extends JPanel {
         add(connectButton, c);
         c.gridy = 5;
         JButton practiceButton = new JButton("연습 모드 (서버 없이)");
-        practiceButton.addActionListener(e -> onPractice.run());
-        add(practiceButton, c);
+        MapBox practiceMap = new MapBox();
+        practiceButton.addActionListener(e -> onPractice.accept(practiceMap.selected()));
+        JPanel practice = new JPanel(new BorderLayout(6, 0));
+        practice.add(practiceMap, BorderLayout.WEST);
+        practice.add(practiceButton, BorderLayout.CENTER);
+        add(practice, c);
         c.gridy = 6;
         add(statusLabel, c);
 

@@ -3,10 +3,12 @@ package hockey.client.ui;
 import hockey.client.game.GamePanel;
 import hockey.client.game.NetworkMatch;
 import hockey.client.game.PracticeMatch;
+import hockey.client.model.MapNames;
 import hockey.client.model.RoomSettings;
 import hockey.client.model.RoomSummary;
 import hockey.client.model.RoomView;
 import hockey.client.net.Connection;
+import hockey.common.physics.GameMap;
 import hockey.common.protocol.Message.*;
 import hockey.common.protocol.Message.Reply;
 import hockey.common.protocol.Protocol;
@@ -119,10 +121,16 @@ public final class ClientFrame extends JFrame {
         }
         switch (message) {
             case RoomList m -> lobbyPanel.setRooms(m.rooms().stream()
-                    .map(room -> new RoomSummary(room.code(), room.hostName(), room.targetScore(), room.playerCount()))
+                    .map(room -> new RoomSummary(room.code(), room.hostName(), room.targetScore(), room.map(),
+                            room.playerCount()))
                     .toList());
             case RoomUpdate m -> {
-                RoomView view = new RoomView(m.code(), new RoomSettings(m.targetScore(), m.isPublic()),
+                GameMap map = GameMap.fromWire(m.map());
+                if (map == null) {
+                    unknownMap(source, m.map());
+                    return;
+                }
+                RoomView view = new RoomView(m.code(), new RoomSettings(m.targetScore(), m.isPublic(), map),
                         m.members().stream().map(member -> new RoomView.Member(member.name(), member.host(), member.ready()))
                                 .toList(), source.session().nickname(), m.started());
                 lastRoom = view;
@@ -246,7 +254,7 @@ public final class ClientFrame extends JFrame {
             case HOST_ONLY -> "방장만 사용할 수 있습니다.";
             case GUEST_ONLY -> "게스트만 준비 상태를 변경할 수 있습니다.";
             case NOT_READY -> "상대가 입장하고 준비해야 시작할 수 있습니다.";
-            case INVALID_SETTINGS -> "목표 점수는 3, 5, 7, 10 중에서 선택해 주세요.";
+            case INVALID_SETTINGS -> "설정을 확인해 주세요.";
             case NO_SUCH_USER -> "접속해 있지 않은 사람입니다.";
             case USER_BUSY -> "상대가 지금 초대를 받을 수 없습니다.";
             case NO_SUCH_INVITE -> "초대가 끝났습니다.";
@@ -315,8 +323,23 @@ public final class ClientFrame extends JFrame {
         sendRequest(new ListRooms());
     }
 
+    /**
+     * 서버가 이 클라이언트가 모르는 맵을 보냈다. 경기장을 그릴 수도 예측할 수도 없으므로, 모르는 명령을 받았을 때처럼
+     * 서버와 버전이 다르다고 보고 연결을 끊는다.
+     */
+    private void unknownMap(Connection source, String map) {
+        source.close();
+        handleDisconnected(source);
+        connectPanel.showMessage("서버와 버전이 달라 연결을 끊었습니다. (모르는 맵: " + map + ")", true);
+    }
+
     /** 서버가 경기 시작을 알렸다. 상대 이름은 직전에 받은 방 상태에서 찾는다. */
     private void startOnlineGame(GameStart m) {
+        GameMap map = GameMap.fromWire(m.map());
+        if (map == null) {
+            unknownMap(connection, m.map());
+            return;
+        }
         String myName = connection.session().nickname();
         String opponent = "상대";
         if (lastRoom != null) {
@@ -326,10 +349,11 @@ public final class ClientFrame extends JFrame {
                 }
             }
         }
-        onlineMatch = new NetworkMatch(m.side(), myName, opponent, m.targetScore(), new ServerLink());
+        onlineMatch = new NetworkMatch(m.side(), myName, opponent, m.targetScore(), map, new ServerLink());
         enterGame();
         cardBeforeGame = CARD_ROOM;
-        gamePanel.start(onlineMatch, "온라인 경기 · " + m.targetScore() + "점 내기 · 방 " + m.code());
+        gamePanel.start(onlineMatch, "온라인 경기 · " + m.targetScore() + "점 내기 · " + MapNames.label(map)
+                + " 맵 · 방 " + m.code());
     }
 
     /**
@@ -351,11 +375,11 @@ public final class ClientFrame extends JFrame {
         return true;
     }
 
-    private void startPractice() {
+    private void startPractice(GameMap map) {
         String name = connection != null ? connection.session().nickname() : "나";
         enterGame();
-        gamePanel.start(new PracticeMatch(0, name, PRACTICE_TARGET_SCORE),
-                "연습 모드 · " + PRACTICE_TARGET_SCORE + "점 내기");
+        gamePanel.start(new PracticeMatch(0, name, PRACTICE_TARGET_SCORE, map),
+                "연습 모드 · " + PRACTICE_TARGET_SCORE + "점 내기 · " + MapNames.label(map) + " 맵");
     }
 
     /** 게임 화면으로 바꾸고, 세로로 긴 경기장이 들어가게 창을 키운다. */
@@ -389,7 +413,7 @@ public final class ClientFrame extends JFrame {
     private final class LobbyHandler implements LobbyPanel.Actions {
         @Override
         public void createRoom(RoomSettings settings) {
-            sendRequest(new CreateRoom(settings.targetScore(), settings.isPublic()));
+            sendRequest(new CreateRoom(settings.targetScore(), settings.isPublic(), settings.map().name()));
         }
 
         @Override
@@ -411,8 +435,8 @@ public final class ClientFrame extends JFrame {
         }
 
         @Override
-        public void practice() {
-            startPractice();
+        public void practice(GameMap map) {
+            startPractice(map);
         }
 
         @Override
@@ -430,7 +454,7 @@ public final class ClientFrame extends JFrame {
 
         @Override
         public void changeSettings(RoomSettings settings) {
-            sendRequest(new Settings(settings.targetScore(), settings.isPublic()));
+            sendRequest(new Settings(settings.targetScore(), settings.isPublic(), settings.map().name()));
         }
 
         @Override

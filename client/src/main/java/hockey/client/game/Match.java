@@ -1,5 +1,6 @@
 package hockey.client.game;
 
+import hockey.common.physics.GameMap;
 import hockey.common.physics.GameState;
 
 /**
@@ -21,6 +22,11 @@ public interface Match {
     String name(int player);
 
     int targetScore();
+
+    /** 경기장. 판 중간에 바뀌지 않는다. */
+    default GameMap map() {
+        return state().map;
+    }
 
     /** 화면 가운데 크게 띄울 글자(카운트다운, 득점 등). 없으면 null. */
     String overlay();
