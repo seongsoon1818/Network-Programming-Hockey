@@ -26,6 +26,7 @@ public final class PhysicsConstants {
      */
     public static final int SUBSTEPS = 8;
 
+    /** 기본 경기장({@link GameMap#CLASSIC}) 크기. 다른 맵의 크기는 {@link GameMap}에 있다. */
     public static final double FIELD_WIDTH = 600;
     public static final double FIELD_HEIGHT = 1000;
 
@@ -42,7 +43,7 @@ public final class PhysicsConstants {
      */
     public static final double CORNER_RADIUS = MALLET_RADIUS + 22;
 
-    /** 경기장 폭의 1/3. */
+    /** 기본 경기장 골대 폭(경기장 폭의 1/3). 다른 맵은 {@link GameMap#goalWidth()}. */
     public static final double GOAL_WIDTH = 200;
     public static final double GOAL_LEFT = (FIELD_WIDTH - GOAL_WIDTH) / 2;
     public static final double GOAL_RIGHT = GOAL_LEFT + GOAL_WIDTH;

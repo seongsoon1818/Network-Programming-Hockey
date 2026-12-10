@@ -31,12 +31,17 @@ public final class ServeRules {
         return 1 - scorer;
     }
 
-    /** 퍽이 있는 진영의 주인(0: 아래, 1: 위). 정확히 중앙선 위면 -1. */
+    /** 기본 경기장에서 퍽이 있는 진영의 주인(0: 아래, 1: 위). 정확히 중앙선 위면 -1. */
     public static int sideOf(double puckY) {
-        if (puckY > FIELD_HEIGHT / 2) {
+        return sideOf(puckY, FIELD_HEIGHT / 2);
+    }
+
+    /** 중앙선이 centerY인 경기장에서 퍽이 있는 진영의 주인. 정확히 중앙선 위면 -1. */
+    public static int sideOf(double puckY, double centerY) {
+        if (puckY > centerY) {
             return 0;
         }
-        if (puckY < FIELD_HEIGHT / 2) {
+        if (puckY < centerY) {
             return 1;
         }
         return -1;
@@ -59,7 +64,12 @@ public final class ServeRules {
          * @return 시간을 넘긴 플레이어 번호. 없으면 -1. 돌려준 뒤에는 처음부터 다시 잰다.
          */
         public int update(double puckY) {
-            int now = sideOf(puckY);
+            return update(puckY, FIELD_HEIGHT / 2);
+        }
+
+        /** 중앙선이 centerY인 경기장에서 한 틱 진행한다. 돌려주는 값은 {@link #update(double)}와 같다. */
+        public int update(double puckY, double centerY) {
+            int now = sideOf(puckY, centerY);
             if (now == -1) {
                 now = side; // 정확히 중앙선 위에서는 이전 진영으로 계속 센다.
                 if (now == -1) {
