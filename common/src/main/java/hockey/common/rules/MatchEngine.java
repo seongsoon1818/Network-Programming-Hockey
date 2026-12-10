@@ -1,5 +1,6 @@
 package hockey.common.rules;
 
+import hockey.common.physics.GameMap;
 import hockey.common.physics.GameState;
 import hockey.common.physics.Physics;
 
@@ -40,7 +41,7 @@ public final class MatchEngine {
 
     private final int targetScore;
     private final RandomGenerator random;
-    private final GameState state = new GameState();
+    private final GameState state;
     private final ServeRules.HoldTimer holdTimer = new ServeRules.HoldTimer();
     private final int[] score = new int[2];
     private final double[] targetX = new double[2];
@@ -54,15 +55,27 @@ public final class MatchEngine {
     private int ticks;
 
     /**
+     * 기본 경기장({@link GameMap#CLASSIC})으로 만든다.
+     *
      * @param targetScore 먼저 이 점수에 닿으면 이긴다.
      * @param random      첫 서브를 정할 난수. 서버는 그냥 {@code new Random()}, 테스트는 시드를 고정한다.
      */
     public MatchEngine(int targetScore, RandomGenerator random) {
+        this(targetScore, GameMap.CLASSIC, random);
+    }
+
+    /**
+     * @param targetScore 먼저 이 점수에 닿으면 이긴다.
+     * @param map         경기장. 서버는 방 설정의 맵을 넣는다.
+     * @param random      첫 서브를 정할 난수.
+     */
+    public MatchEngine(int targetScore, GameMap map, RandomGenerator random) {
         if (targetScore <= 0) {
             throw new IllegalArgumentException("목표 점수는 1 이상이어야 합니다: " + targetScore);
         }
         this.targetScore = targetScore;
         this.random = random;
+        this.state = new GameState(map);
         restart();
     }
 
@@ -118,7 +131,7 @@ public final class MatchEngine {
             }
             return events;
         }
-        int holder = holdTimer.update(state.puckY);
+        int holder = holdTimer.update(state.puckY, state.map.centerY());
         if (holder != -1) {
             serve(1 - holder, Phase.HOLD_TIMEOUT, PAUSE_TICKS);
         }
@@ -235,6 +248,10 @@ public final class MatchEngine {
 
     public int targetScore() {
         return targetScore;
+    }
+
+    public GameMap map() {
+        return state.map;
     }
 
     /** 이긴 플레이어. 끝나지 않았으면 -1. */

@@ -21,6 +21,8 @@ final class PracticeBot {
     private final double[] seenX = new double[REACTION_TICKS + 1];
     private final double[] seenY = new double[REACTION_TICKS + 1];
     private int seen;
+    /** 지금 경기장의 세로 길이. 아래쪽 플레이어면 이 값으로 y를 뒤집는다. */
+    private double height;
 
     PracticeBot(int player) {
         this.player = player;
@@ -28,6 +30,7 @@ final class PracticeBot {
 
     /** 이번 틱의 목표 위치를 targetX, targetY에 채운다. */
     void think(GameState s) {
+        height = s.map.height();
         seenX[seen % seenX.length] = s.puckX;
         seenY[seen % seenY.length] = s.puckY;
         seen++;
@@ -40,9 +43,9 @@ final class PracticeBot {
         double malletY = mirror(s.malletY[player]);
 
         double wantX, wantY;
-        if (puckY > FIELD_HEIGHT / 2 + PUCK_RADIUS) {
+        if (puckY > s.map.centerY() + PUCK_RADIUS) {
             // 퍽이 상대 진영: 퍽과 골대 사이에서 기다린다.
-            wantX = Math.clamp(puckX, GOAL_LEFT + 10, GOAL_RIGHT - 10);
+            wantX = Math.clamp(puckX, s.map.goalLeft() + 10, s.map.goalRight() - 10);
             wantY = MALLET_RADIUS * 2.5;
         } else if (malletY < puckY - 6 || puckY < MALLET_RADIUS + PUCK_RADIUS) {
             // 퍽 뒤(골대 쪽)에 있으면 그대로 밀어 친다. 뒷벽에 붙은 퍽은 옆에서라도 건드린다.
@@ -68,6 +71,6 @@ final class PracticeBot {
     }
 
     private double mirror(double y) {
-        return player == 1 ? y : FIELD_HEIGHT - y;
+        return player == 1 ? y : height - y;
     }
 }

@@ -1,5 +1,6 @@
 package hockey.client.game;
 
+import hockey.common.physics.GameMap;
 import hockey.common.physics.GameState;
 import hockey.common.rules.MatchEngine;
 import hockey.common.rules.MatchSnapshot;
@@ -27,18 +28,26 @@ public final class Predictor {
 
     private final int me;
     private final MatchEngine predicted;
-    private final GameState view = new GameState();
+    private final GameState view;
     private final double[] inputX = new double[HISTORY];
     private final double[] inputY = new double[HISTORY];
     private long nextSeq;
     private double opponentX, opponentY;
     // 화면에만 더하는 오차(예측 위치 → 직전까지 그리던 위치)
     private double puckErrX, puckErrY, opponentErrX, opponentErrY;
+    /** 마지막 보정에서 화면의 퍽이 새 예측 위치와 벌어져 있던 거리(px). 바로 맞췄으면 NaN. */
+    private double lastCorrection = Double.NaN;
 
     public Predictor(int me, int targetScore) {
+        this(me, targetScore, GameMap.CLASSIC);
+    }
+
+    /** map은 서버가 GAME_START로 알려 준 경기장. 서버와 같은 맵이어야 같은 결과가 나온다. */
+    public Predictor(int me, int targetScore, GameMap map) {
         this.me = me;
         // 첫 서브를 정하는 난수는 의미 없다. 첫 서버 상태가 오면 통째로 덮어쓴다.
-        this.predicted = new MatchEngine(targetScore, new Random(0));
+        this.predicted = new MatchEngine(targetScore, map, new Random(0));
+        this.view = new GameState(map);
         opponentX = state().malletX[1 - me];
         opponentY = state().malletY[1 - me];
     }
@@ -85,8 +94,10 @@ public final class Predictor {
 
         puckErrX = shownPuckX - s.puckX;
         puckErrY = shownPuckY - s.puckY;
-        if (Math.hypot(puckErrX, puckErrY) > SNAP_DISTANCE) {
+        lastCorrection = Math.hypot(puckErrX, puckErrY);
+        if (lastCorrection > SNAP_DISTANCE) {
             puckErrX = puckErrY = 0;
+            lastCorrection = Double.NaN;
         }
         opponentErrX = shownOppX - s.malletX[opp];
         opponentErrY = shownOppY - s.malletY[opp];
@@ -121,6 +132,16 @@ public final class Predictor {
         view.malletX[opp] += opponentErrX;
         view.malletY[opp] += opponentErrY;
         return view;
+    }
+
+    /** 지금까지 예측한 입력 개수. 다음 입력의 번호와 같다. */
+    public long inputCount() {
+        return nextSeq;
+    }
+
+    /** 마지막 {@link #onSnapshot}에서 화면의 퍽을 옮겨야 했던 거리(px). 바로 맞췄거나 아직 없으면 NaN. */
+    public double lastCorrection() {
+        return lastCorrection;
     }
 
     /** 화면 보정 오차의 크기(px). 예측이 정확하면 0이다. */

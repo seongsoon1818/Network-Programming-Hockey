@@ -1,6 +1,8 @@
 package hockey.client.game;
 
+import hockey.common.physics.GameMap;
 import hockey.common.physics.GameState;
+import hockey.common.physics.Obstacle;
 
 import javax.swing.JComponent;
 import javax.swing.SwingUtilities;
@@ -21,6 +23,7 @@ import java.awt.event.MouseEvent;
 import java.awt.geom.AffineTransform;
 import java.awt.geom.Ellipse2D;
 import java.awt.geom.Line2D;
+import java.awt.geom.Path2D;
 import java.awt.geom.Area;
 import java.awt.geom.Rectangle2D;
 import java.awt.geom.RoundRectangle2D;
@@ -43,20 +46,25 @@ final class GameView extends JComponent {
     private static final Color[] PLAYER = {new Color(0xE5484D), new Color(0x3B82F6)};
     private static final Color TEXT = new Color(0xE8EEF7);
     private static final Color HINT = new Color(0xF59E0B);
+    private static final Color BUMPER = new Color(0x14B8A6);
+    private static final Color BUMPER_CORE = new Color(0x99F6E4);
 
     /** 위아래 이름·점수 줄의 높이(px). */
     private static final int STRIP = 44;
     private static final int MARGIN = 14;
     private static final double WALL_THICKNESS = 6;
 
-    private final GameState shown = new GameState();
+    private GameState shown = new GameState();
     private Match match;
+    /** 그리는 경기장. 판을 받을 때 그 판의 맵으로 바꾼다. */
+    private GameMap map = GameMap.CLASSIC;
     // 미리 그려 둔 이미지(장치 픽셀 크기)와 그때의 조건
     private BufferedImage table;
     private BufferedImage puckSprite;
     private final BufferedImage[] malletSprite = new BufferedImage[2];
     private double imageScale;
     private int imageViewer = -1;
+    private GameMap imageMap;
     private boolean mouseSeen;
     private int mouseX, mouseY;
 
@@ -93,6 +101,8 @@ final class GameView extends JComponent {
         this.match = match;
         mouseSeen = false;
         if (match != null) {
+            map = match.map();
+            shown = new GameState(map);
             shown.copyFrom(match.state());
         }
     }
@@ -135,8 +145,8 @@ final class GameView extends JComponent {
         double x = (mouseX - originX(scale)) / scale;
         double y = (mouseY - originY(scale)) / scale;
         if (me == 1) {
-            x = FIELD_WIDTH - x;
-            y = FIELD_HEIGHT - y;
+            x = map.width() - x;
+            y = map.height() - y;
         }
         out[0] = x;
         out[1] = y;
@@ -164,15 +174,15 @@ final class GameView extends JComponent {
     private double scale() {
         double w = getWidth() - 2.0 * MARGIN;
         double h = getHeight() - 2.0 * (STRIP + MARGIN);
-        return Math.max(0.1, Math.min(w / FIELD_WIDTH, h / FIELD_HEIGHT));
+        return Math.max(0.1, Math.min(w / map.width(), h / map.height()));
     }
 
     private double originX(double scale) {
-        return (getWidth() - FIELD_WIDTH * scale) / 2;
+        return (getWidth() - map.width() * scale) / 2;
     }
 
     private double originY(double scale) {
-        return (getHeight() - FIELD_HEIGHT * scale) / 2;
+        return (getHeight() - map.height() * scale) / 2;
     }
 
     /**
@@ -205,7 +215,7 @@ final class GameView extends JComponent {
         double k = scale * device;
         // 골라인을 넘어가는 퍽이 벽 밖으로 삐져나와 보이지 않게 경기장+골대 깊이로 자른다.
         g.clipRect((int) Math.round(ox * device), (int) Math.round((oy - WALL_THICKNESS * scale) * device),
-                (int) Math.round(FIELD_WIDTH * k), (int) Math.round((FIELD_HEIGHT + 2 * WALL_THICKNESS) * k));
+                (int) Math.round(map.width() * k), (int) Math.round((map.height() + 2 * WALL_THICKNESS) * k));
         for (int i = 0; i < 2; i++) {
             stamp(g, malletSprite[i], shown.malletX[i], shown.malletY[i], ox, oy, k, device);
         }
@@ -215,10 +225,10 @@ final class GameView extends JComponent {
         g = (Graphics2D) graphics.create();
         g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
         int top = (int) Math.round(oy);
-        int bottom = (int) Math.round(oy + FIELD_HEIGHT * scale);
+        int bottom = (int) Math.round(oy + map.height() * scale);
         int opponent = 1 - match.me();
-        paintStrip(g, opponent, top - MARGIN - STRIP, (int) ox, (int) (FIELD_WIDTH * scale));
-        paintStrip(g, match.me(), bottom + MARGIN, (int) ox, (int) (FIELD_WIDTH * scale));
+        paintStrip(g, opponent, top - MARGIN - STRIP, (int) ox, (int) (map.width() * scale));
+        paintStrip(g, match.me(), bottom + MARGIN, (int) ox, (int) (map.width() * scale));
         paintOverlay(g, (top + bottom) / 2, scale);
         g.dispose();
     }
@@ -227,8 +237,8 @@ final class GameView extends JComponent {
     private void stamp(Graphics2D g, BufferedImage sprite, double x, double y,
                        double ox, double oy, double k, double device) {
         if (match.me() == 1) {
-            x = FIELD_WIDTH - x;
-            y = FIELD_HEIGHT - y;
+            x = map.width() - x;
+            y = map.height() - y;
         }
         int px = (int) Math.round(ox * device + x * k - sprite.getWidth() / 2.0);
         int py = (int) Math.round(oy * device + y * k - sprite.getHeight() / 2.0);
@@ -241,11 +251,12 @@ final class GameView extends JComponent {
         int height = Math.max(1, (int) Math.ceil(getHeight() * device));
         int me = match.me();
         if (table != null && table.getWidth() == width && table.getHeight() == height
-                && imageScale == scale * device && imageViewer == me) {
+                && imageScale == scale * device && imageViewer == me && imageMap == map) {
             return;
         }
         imageScale = scale * device;
         imageViewer = me;
+        imageMap = map;
 
         table = new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB);
         Graphics2D g = quality(table.createGraphics());
@@ -255,7 +266,7 @@ final class GameView extends JComponent {
         g.translate(ox, oy);
         g.scale(scale, scale);
         if (me == 1) {
-            g.rotate(Math.PI, FIELD_WIDTH / 2, FIELD_HEIGHT / 2);
+            g.rotate(Math.PI, map.width() / 2, map.height() / 2);
         }
         paintTable(g);
         g.dispose();
@@ -301,35 +312,83 @@ final class GameView extends JComponent {
     private void paintTable(Graphics2D g) {
         // 경기장은 모서리가 둥글다(물리와 같은 반지름).
         double c = CORNER_RADIUS;
-        RoundRectangle2D field = new RoundRectangle2D.Double(0, 0, FIELD_WIDTH, FIELD_HEIGHT, 2 * c, 2 * c);
+        RoundRectangle2D field = new RoundRectangle2D.Double(0, 0, map.width(), map.height(), 2 * c, 2 * c);
         g.setColor(TABLE);
         g.fill(field);
 
         g.setColor(LINE);
         g.setStroke(new BasicStroke(3));
-        g.draw(new Line2D.Double(0, FIELD_HEIGHT / 2, FIELD_WIDTH, FIELD_HEIGHT / 2));
+        g.draw(new Line2D.Double(0, map.height() / 2, map.width(), map.height() / 2));
         double r = 70;
-        g.draw(new Ellipse2D.Double(FIELD_WIDTH / 2 - r, FIELD_HEIGHT / 2 - r, 2 * r, 2 * r));
+        g.draw(new Ellipse2D.Double(map.width() / 2 - r, map.height() / 2 - r, 2 * r, 2 * r));
         // 골대 앞 반원
-        double crease = GOAL_WIDTH / 2 + 20;
-        g.draw(new java.awt.geom.Arc2D.Double(FIELD_WIDTH / 2 - crease, -crease, 2 * crease, 2 * crease,
+        double crease = map.goalWidth() / 2 + 20;
+        g.draw(new java.awt.geom.Arc2D.Double(map.width() / 2 - crease, -crease, 2 * crease, 2 * crease,
                 180, 180, java.awt.geom.Arc2D.OPEN));
-        g.draw(new java.awt.geom.Arc2D.Double(FIELD_WIDTH / 2 - crease, FIELD_HEIGHT - crease, 2 * crease, 2 * crease,
+        g.draw(new java.awt.geom.Arc2D.Double(map.width() / 2 - crease, map.height() - crease, 2 * crease, 2 * crease,
                 0, 180, java.awt.geom.Arc2D.OPEN));
 
         // 벽: 골대 입구만 비운다. 입구는 지키는 플레이어 색으로 표시한다.
         double t = WALL_THICKNESS;
-        Area wall = new Area(new RoundRectangle2D.Double(-t, -t, FIELD_WIDTH + 2 * t, FIELD_HEIGHT + 2 * t,
+        Area wall = new Area(new RoundRectangle2D.Double(-t, -t, map.width() + 2 * t, map.height() + 2 * t,
                 2 * (c + t), 2 * (c + t)));
         wall.subtract(new Area(field));
-        wall.subtract(new Area(new Rectangle2D.Double(GOAL_LEFT, -t, GOAL_WIDTH, t)));
-        wall.subtract(new Area(new Rectangle2D.Double(GOAL_LEFT, FIELD_HEIGHT, GOAL_WIDTH, t)));
+        wall.subtract(new Area(new Rectangle2D.Double(map.goalLeft(), -t, map.goalWidth(), t)));
+        wall.subtract(new Area(new Rectangle2D.Double(map.goalLeft(), map.height(), map.goalWidth(), t)));
         g.setColor(WALL);
         g.fill(wall);
         g.setColor(withAlpha(PLAYER[1], 150));
-        g.fill(new Rectangle2D.Double(GOAL_LEFT, -t, GOAL_WIDTH, t));
+        g.fill(new Rectangle2D.Double(map.goalLeft(), -t, map.goalWidth(), t));
         g.setColor(withAlpha(PLAYER[0], 150));
-        g.fill(new Rectangle2D.Double(GOAL_LEFT, FIELD_HEIGHT, GOAL_WIDTH, t));
+        g.fill(new Rectangle2D.Double(map.goalLeft(), map.height(), map.goalWidth(), t));
+
+        for (Obstacle o : map.obstacles()) {
+            paintObstacle(g, o);
+        }
+    }
+
+    /**
+     * 장애물. 그림 파일 없이 도형으로만 그린다. 바깥 윤곽은 물리의 충돌 모양(양 끝이 둥근 막대, 원)과 똑같다.
+     * 범퍼는 청록 원 안에 육각형을 넣어 퍽을 세게 튕겨 내는 것임을 알 수 있게 하고, 벽과 기둥은 바깥 벽 색으로 칠한다.
+     */
+    private static void paintObstacle(Graphics2D g, Obstacle o) {
+        if (o.isBumper()) {
+            double r = o.radius();
+            g.setColor(BUMPER.darker());
+            g.fill(circle(o.ax(), o.ay(), r));
+            g.setColor(BUMPER);
+            g.fill(circle(o.ax(), o.ay(), r - 4));
+            g.setColor(BUMPER_CORE);
+            g.fill(polygon(o.ax(), o.ay(), r * 0.55, 6));
+            return;
+        }
+        g.setColor(WALL);
+        if (o.ax() == o.bx() && o.ay() == o.by()) {
+            g.fill(circle(o.ax(), o.ay(), o.radius())); // 기둥
+            return;
+        }
+        g.setStroke(new BasicStroke((float) (2 * o.radius()), BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+        g.draw(new Line2D.Double(o.ax(), o.ay(), o.bx(), o.by()));
+        g.setColor(LINE);
+        g.setStroke(new BasicStroke(2f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+        g.draw(new Line2D.Double(o.ax(), o.ay(), o.bx(), o.by()));
+    }
+
+    /** 중심 (x, y), 꼭짓점까지 거리 r인 정n각형. */
+    private static Path2D polygon(double x, double y, double r, int sides) {
+        Path2D path = new Path2D.Double();
+        for (int i = 0; i < sides; i++) {
+            double a = Math.PI * 2 * i / sides - Math.PI / 2;
+            double px = x + r * Math.cos(a);
+            double py = y + r * Math.sin(a);
+            if (i == 0) {
+                path.moveTo(px, py);
+            } else {
+                path.lineTo(px, py);
+            }
+        }
+        path.closePath();
+        return path;
     }
 
     private static Ellipse2D circle(double x, double y, double r) {
