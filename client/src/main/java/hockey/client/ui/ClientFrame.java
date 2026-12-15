@@ -370,6 +370,10 @@ public final class ClientFrame extends JFrame {
         if (!confirmForfeit("지금 나가면 기권패가 됩니다.")) {
             return;
         }
+        if (onlineMatch != null && onlineMatch.stats().summary() != null) {
+            // 서로 다른 컴퓨터로 시험할 때 실제 지연을 남기기 위한 기록. 터미널에서 실행하면 보인다.
+            System.out.println("[경기 측정] " + onlineMatch.stats().summary());
+        }
         onlineMatch = null;
         gamePanel.stop();
         if (sizeBeforeGame != null) {

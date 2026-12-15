@@ -40,8 +40,16 @@ public final class NetworkMatchSelfTest {
         PracticeBot myBot = new PracticeBot(me);
         int lastTotal = 0;
         int frozenChecks = 0;
+        long expectedDelayMs = Math.round(2 * latency * 1000.0 / TICK_RATE);
         for (int tick = 0; tick < 10 * 60 * TICK_RATE && !match.isOver(); tick++) {
             server.deliverToClient(tick);
+            // 가짜 서버는 입력을 받은 틱에 처리하므로, 결과가 돌아오기까지 정확히 왕복(2 × 한 방향 지연)만큼 걸린다.
+            if (server.lastDelivered != null && match.stats().delayMs() >= 0) {
+                check(match.stats().delayMs() == expectedDelayMs,
+                        "잰 지연 " + match.stats().delayMs() + "ms / 실제 왕복 " + expectedDelayMs + "ms");
+                check(match.isFinished() || match.netInfo() != null && match.netInfo().startsWith("지연 " + expectedDelayMs + "ms"),
+                        "화면 글씨: " + match.netInfo());
+            }
             myBot.think(match.state());
             match.tick(myBot.targetX, myBot.targetY);
             if (!match.isOver()) {
@@ -73,12 +81,15 @@ public final class NetworkMatchSelfTest {
         check(Math.max(match.score(0), match.score(1)) == TARGET, "목표 점수에서 끝남");
         check(match.overlay().equals(engine.winner() == me ? "승리!" : "패배"), "승패 글씨");
         check(frozenChecks > 0, "멈춘 단계를 확인했다");
+        check(match.stats().delayMs() == expectedDelayMs, "지연을 쟀다");
+        check(match.stats().summary() != null && match.netInfo() == null, "끝나면 요약만 남고 화면 글씨는 지운다");
 
         int before = server.sent;
         match.tick(0, 0);
         check(server.sent == before, "끝난 뒤에는 입력을 보내지 않는다");
-        System.out.printf("  me %d, 지연 %d틱: %d:%d, %.1f초%n",
-                me, latency, engine.score(0), engine.score(1), engine.ticks() / (double) TICK_RATE);
+        System.out.printf("  me %d, 지연 %d틱: %d:%d, %.1f초 | %s%n",
+                me, latency, engine.score(0), engine.score(1), engine.ticks() / (double) TICK_RATE,
+                match.stats().summary());
     }
 
     private static void beforeFirstState() {
