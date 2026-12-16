@@ -2,6 +2,7 @@ package org.example.server;
 
 import hockey.common.protocol.Message.*;
 import hockey.common.protocol.MessageCodec;
+import hockey.common.protocol.Protocol;
 import hockey.common.rules.MatchEngine.Phase;
 
 import java.io.BufferedReader;
@@ -16,6 +17,8 @@ import java.util.Locale;
 import java.util.UUID;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Predicate;
 
@@ -41,7 +44,8 @@ public final class LobbySelfTest {
                 concurrentJoin(port);
                 disconnectCleanup(port);
                 invitations(port);
-                System.out.println("LobbySelfTest: 접속·방·경기·초대 모두 통과");
+                reconnectGame(port);
+                System.out.println("LobbySelfTest: 접속·방·경기·초대·재접속 모두 통과");
             } finally {
                 server.destroy();
                 if (!server.waitFor(5, TimeUnit.SECONDS)) {
@@ -227,14 +231,19 @@ public final class LobbySelfTest {
                     sameRoom(host, guest, r -> !r.started() && !r.members().get(1).ready());
                     return;
                 }
-                boolean playing = state.phase() == Phase.PLAYING;
-                host.send(new Input(seq, state.server() == 0 ? 300 : 40,
-                        state.server() == 0 && playing ? 510 : 900));
-                guest.send(new Input(seq, state.server() == 1 ? 300 : 40,
-                        state.server() == 1 && playing ? 490 : 100));
+                shoot(host, guest, first, seq);
             }
             throw new AssertionError("목표 점수까지 경기를 완료하지 못했습니다.");
         }
+    }
+
+    private static void shoot(Peer host, Peer guest, State first, int seq) throws IOException {
+        var state = first.snapshot();
+        boolean playing = state.phase() == Phase.PLAYING;
+        host.send(new Input(seq, state.server() == 0 ? 300 : 40,
+                state.server() == 0 && playing ? 510 : 900));
+        guest.send(new Input(seq, state.server() == 1 ? 300 : 40,
+                state.server() == 1 && playing ? 490 : 100));
     }
 
     private static void concurrentJoin(int port) throws Exception {
@@ -356,10 +365,82 @@ public final class LobbySelfTest {
         }
     }
 
+    private static void reconnectGame(int port) throws Exception {
+        try (var heartbeats = Executors.newScheduledThreadPool(2);
+             Peer host = login(port, "복구방장"); Peer guest = login(port, "복구손님")) {
+            host.send(new CreateRoom(3, false));
+            String code = host.next(RoomUpdate.class).code();
+            guest.send(new JoinRoom(code));
+            sameRoom(host, guest, r -> r.members().size() == 2);
+            guest.send(new Ready(true));
+            sameRoom(host, guest, r -> r.members().get(1).ready());
+            host.send(new Start());
+            sameRoom(host, guest, RoomUpdate::started);
+            host.next(GameStart.class);
+            guest.next(GameStart.class);
+
+            for (int seq = 0; ; seq++) {
+                check(seq < 600, "재접속 시험 전 득점");
+                State first = host.next(State.class);
+                guest.next(State.class);
+                if (first.snapshot().phase() == Phase.GOAL) {
+                    break;
+                }
+                shoot(host, guest, first, seq);
+            }
+            ScheduledFuture<?> hostPing = host.heartbeat(heartbeats);
+            guest.socket.setSoTimeout(7000);
+            long silentAt = System.nanoTime();
+            check(guest.next(MatchStatus.class).seconds() == MatchStatus.WAITING, "무응답 일시정지");
+            State frozen = guest.next(State.class);
+            check(frozen.snapshot().equals(guest.next(State.class).snapshot()), "일시정지 중 경기 틱과 점수 유지");
+            try {
+                while (System.nanoTime() - silentAt < TimeUnit.SECONDS.toNanos(7)) {
+                    guest.read();
+                }
+                throw new AssertionError("무응답 소켓이 닫히지 않았습니다.");
+            } catch (EOFException expected) {
+                check(System.nanoTime() - silentAt >= TimeUnit.MILLISECONDS.toNanos(4600), "5초 가까이 소켓 유지");
+            }
+            check(host.next(MatchStatus.class).seconds() == MatchStatus.WAITING, "상대에게도 일시정지 알림");
+
+            try (Peer replacement = new Peer(port); Peer other = new Peer(port)) {
+                other.send(new Reconnect(host.token));
+                check(other.next(ReconnectFailed.class).retryable(), "응답 중인 소켓 교체 거절");
+                replacement.send(new Reconnect(guest.token));
+                check(replacement.next(Welcome.class).token().equals(guest.token), "기존 토큰으로 새 소켓 인증");
+                check(replacement.next(RoomUpdate.class).code().equals(code), "기존 방 유지");
+                check(replacement.next(GameStart.class).equals(new GameStart(code, 1, 3)), "게스트 진영 유지");
+                check(replacement.next(MatchStatus.class).seconds() == 3, "재개 카운트다운 시작");
+                State restored = replacement.next(State.class);
+                check(restored.snapshot().equals(frozen.snapshot()) && restored.ackSeq() == -1,
+                        "경기 상태 보존, 새 연결 입력 번호 초기화");
+                ScheduledFuture<?> guestPing = replacement.heartbeat(heartbeats);
+                for (int seconds = 2; seconds >= 0; seconds--) {
+                    check(replacement.next(MatchStatus.class).seconds() == seconds, "재개 카운트다운 " + seconds);
+                }
+                replacement.send(new Input(0, 300, 180));
+                check(replacement.stateWithAck(0).snapshot().tick() > frozen.snapshot().tick(), "새 입력으로 같은 경기 진행");
+
+                guestPing.cancel(false);
+                long disconnectedAt = System.nanoTime();
+                replacement.close();
+                GameOver over = host.awaitGameOver(TimeUnit.SECONDS.toNanos(35));
+                check(over.reason() == GameOverReason.FORFEIT && over.winner() == 0, "유예 만료로 상대 기권승");
+                check(System.nanoTime() - disconnectedAt >= TimeUnit.SECONDS.toNanos(30), "30초 동안 경기 자리 유지");
+                check(host.next(RoomUpdate.class).members().size() == 1, "유예 만료 뒤 방 정리");
+                other.send(new Reconnect(guest.token));
+                check(!other.next(ReconnectFailed.class).retryable(), "만료된 재접속 토큰 거절");
+            } finally {
+                hostPing.cancel(false);
+            }
+        }
+    }
+
     private static Peer login(int port, String nickname) throws IOException {
         Peer peer = new Peer(port);
         peer.send(new Hello(nickname));
-        peer.next(Welcome.class);
+        peer.token = peer.next(Welcome.class).token();
         return peer;
     }
 
@@ -379,6 +460,7 @@ public final class LobbySelfTest {
         final Socket socket;
         final DataInputStream in;
         final DataOutputStream out;
+        String token;
 
         Peer(int port) throws IOException {
             socket = new Socket("127.0.0.1", port);
@@ -387,8 +469,18 @@ public final class LobbySelfTest {
             out = new DataOutputStream(socket.getOutputStream());
         }
 
-        void send(Request request) throws IOException {
+        synchronized void send(Request request) throws IOException {
             MessageCodec.writeRequest(out, request);
+        }
+
+        ScheduledFuture<?> heartbeat(ScheduledExecutorService heartbeats) {
+            return heartbeats.scheduleAtFixedRate(() -> {
+                try {
+                    send(new Ping());
+                } catch (IOException e) {
+                    throw new java.io.UncheckedIOException(e);
+                }
+            }, 0, Protocol.HEARTBEAT_MS, TimeUnit.MILLISECONDS);
         }
 
         Reply read() throws IOException {
@@ -421,6 +513,8 @@ public final class LobbySelfTest {
             Reply reply = read();
             while ((reply instanceof RoomList && type != RoomList.class)
                     || (reply instanceof UserList && type != UserList.class)
+                    || (reply instanceof Pong && type != Pong.class)
+                    || (reply instanceof MatchStatus && type != MatchStatus.class)
                     || (reply instanceof State && type != State.class)) {
                 reply = read();
             }
@@ -437,6 +531,16 @@ public final class LobbySelfTest {
                 }
             }
             throw new AssertionError("입력 응답이 오지 않았습니다: " + expected);
+        }
+
+        GameOver awaitGameOver(long timeoutNanos) throws IOException {
+            long deadline = System.nanoTime() + timeoutNanos;
+            while (System.nanoTime() - deadline < 0) {
+                if (read() instanceof GameOver result) {
+                    return result;
+                }
+            }
+            throw new AssertionError("제한 시간 내 경기 종료 결과가 없습니다.");
         }
 
         void failure(String command, RoomFailReason reason) throws IOException {

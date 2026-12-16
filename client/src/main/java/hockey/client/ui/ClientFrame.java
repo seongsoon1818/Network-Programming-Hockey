@@ -17,6 +17,7 @@ import javax.swing.JFrame;
 import javax.swing.JOptionPane;
 import javax.swing.JPanel;
 import javax.swing.SwingUtilities;
+import javax.swing.Timer;
 import java.awt.CardLayout;
 import java.awt.Dimension;
 import java.awt.GraphicsEnvironment;
@@ -24,9 +25,11 @@ import java.awt.Rectangle;
 import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
 import java.io.IOException;
+import java.net.ProtocolException;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 /** 메인 창. 화면(접속 → 로비 → 대기실 → 게임) 전환과 현재 연결을 관리한다. 모든 메서드는 EDT에서 돈다. */
 public final class ClientFrame extends JFrame {
@@ -43,6 +46,11 @@ public final class ClientFrame extends JFrame {
     private final WaitingRoomPanel roomPanel = new WaitingRoomPanel(new RoomHandler());
     private final GamePanel gamePanel = new GamePanel(this::exitGame);
     private Connection connection;
+    private final Timer heartbeat = new Timer(Protocol.HEARTBEAT_MS, e -> checkConnection());
+    private final Timer reconnectTimer = new Timer(1000, e -> tryReconnect());
+    private Connection reconnectingFrom;
+    private long reconnectDeadline;
+    private boolean reconnectInFlight;
     // 버튼을 누른 순서대로 전송하면서 EDT의 화면 처리를 계속한다.
     private final ExecutorService requests = Executors.newSingleThreadExecutor(task -> {
         Thread sender = new Thread(task, "lobby-requests");
@@ -84,6 +92,8 @@ public final class ClientFrame extends JFrame {
                     return;
                 }
                 gamePanel.stop();
+                heartbeat.stop();
+                stopReconnect();
                 closeConnection();
                 requests.shutdownNow();
                 dispose();
@@ -98,9 +108,14 @@ public final class ClientFrame extends JFrame {
     }
 
     private void onConnected(Connection newConnection) {
-        connection = newConnection;
         lobbyPanel.showSession(newConnection.session());
         show(CARD_LOBBY);
+        listen(newConnection);
+        sendRequest(new ListRooms());
+    }
+
+    private void listen(Connection newConnection) {
+        connection = newConnection;
         newConnection.start(new Connection.Listener() {
             @Override
             public void onMessage(Reply message) {
@@ -109,10 +124,9 @@ public final class ClientFrame extends JFrame {
 
             @Override
             public void onDisconnected(IOException cause) {
-                SwingUtilities.invokeLater(() -> handleDisconnected(newConnection));
+                SwingUtilities.invokeLater(() -> handleDisconnected(newConnection, !(cause instanceof ProtocolException)));
             }
         });
-        sendRequest(new ListRooms());
     }
 
     private void handleMessage(Connection source, Reply message) {
@@ -173,7 +187,13 @@ public final class ClientFrame extends JFrame {
                     onlineMatch.onState(m.snapshot(), m.ackSeq());
                 }
             }
+            case MatchStatus m -> {
+                if (onlineMatch != null) {
+                    onlineMatch.onMatchStatus(m.seconds());
+                }
+            }
             case GameOver m -> {
+                heartbeat.stop();
                 if (onlineMatch != null) {
                     onlineMatch.onGameOver(m.winner(), m.score0(), m.score1(), m.reason() == GameOverReason.FORFEIT);
                 }
@@ -234,8 +254,8 @@ public final class ClientFrame extends JFrame {
             try {
                 source.send(request);
             } catch (IOException e) {
-                source.close();
-                SwingUtilities.invokeLater(() -> handleDisconnected(source));
+                source.abort();
+                SwingUtilities.invokeLater(() -> handleDisconnected(source, true));
             }
         });
     }
@@ -269,11 +289,84 @@ public final class ClientFrame extends JFrame {
         }
     }
 
-    private void handleDisconnected(Connection source) {
+    private void checkConnection() {
+        Connection source = connection;
+        if (source == null || onlineMatch == null || onlineMatch.isFinished()) {
+            return;
+        }
+        if (System.nanoTime() - source.lastReceivedAt() >= TimeUnit.SECONDS.toNanos(1)) {
+            source.abort();
+            handleDisconnected(source, true);
+        } else {
+            sendRequest(new Ping());
+        }
+    }
+
+    private void handleDisconnected(Connection source, boolean recoverable) {
         if (source != connection) {
             return;
         }
         connection = null;
+        if (recoverable && CARD_GAME.equals(currentCard) && onlineMatch != null && !onlineMatch.isFinished()) {
+            onlineMatch.onReconnectWaiting();
+            reconnectingFrom = source;
+            // 조용한 끊김이면 서버가 소켓을 포기한 뒤 유예를 시작할 수 있다.
+            reconnectDeadline = System.nanoTime()
+                    + TimeUnit.MILLISECONDS.toNanos(Protocol.SILENT_DROP_MS + Protocol.RECONNECT_GRACE_MS);
+            reconnectInFlight = false;
+            reconnectTimer.start();
+            tryReconnect();
+            return;
+        }
+        showDisconnected();
+    }
+
+    private void tryReconnect() {
+        Connection source = reconnectingFrom;
+        if (source == null || reconnectInFlight) {
+            return;
+        }
+        if (System.nanoTime() - reconnectDeadline >= 0) {
+            showDisconnected();
+            return;
+        }
+        reconnectInFlight = true;
+        requests.execute(() -> {
+            Connection.ReconnectResult result;
+            try {
+                result = source.reconnect();
+            } catch (IOException e) {
+                result = new Connection.ReconnectResult(null, !(e instanceof ProtocolException));
+            }
+            Connection.ReconnectResult outcome = result;
+            SwingUtilities.invokeLater(() -> finishReconnect(source, outcome));
+        });
+    }
+
+    private void finishReconnect(Connection source, Connection.ReconnectResult result) {
+        if (source != reconnectingFrom) {
+            if (result.connection() != null) {
+                Thread.startVirtualThread(result.connection()::close);
+            }
+            return;
+        }
+        reconnectInFlight = false;
+        if (result.connection() != null) {
+            stopReconnect();
+            listen(result.connection());
+        } else if (!result.retryable()) {
+            showDisconnected();
+        }
+    }
+
+    private void stopReconnect() {
+        reconnectTimer.stop();
+        reconnectingFrom = null;
+    }
+
+    private void showDisconnected() {
+        stopReconnect();
+        heartbeat.stop();
         lastRoom = null;
         leaveRequested = false;
         pendingInvitee = null;
@@ -326,7 +419,7 @@ public final class ClientFrame extends JFrame {
      */
     private void unknownMap(Connection source, String map) {
         source.close();
-        handleDisconnected(source);
+        handleDisconnected(source, false);
         connectPanel.showMessage("서버와 버전이 달라 연결을 끊었습니다. (모르는 맵: " + map + ")", true);
     }
 
@@ -347,10 +440,13 @@ public final class ClientFrame extends JFrame {
             }
         }
         onlineMatch = new NetworkMatch(m.side(), myName, opponent, m.targetScore(), map, new ServerLink());
-        enterGame();
+        if (!CARD_GAME.equals(currentCard)) {
+            enterGame();
+        }
         cardBeforeGame = CARD_ROOM;
         gamePanel.start(onlineMatch, "온라인 경기 · " + m.targetScore() + "점 내기 · " + MapNames.label(map)
                 + " 맵 · 방 " + m.code());
+        heartbeat.start();
     }
 
     /**
@@ -393,6 +489,11 @@ public final class ClientFrame extends JFrame {
     private void exitGame() {
         if (!confirmForfeit("지금 나가면 기권패가 됩니다.")) {
             return;
+        }
+        heartbeat.stop();
+        stopReconnect();
+        if (onlineMatch != null && connection == null) {
+            cardBeforeGame = CARD_CONNECT;
         }
         if (onlineMatch != null && onlineMatch.stats().summary() != null) {
             // 서로 다른 컴퓨터로 시험할 때 실제 지연을 남기기 위한 기록. 터미널에서 실행하면 보인다.

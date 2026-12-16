@@ -49,8 +49,10 @@ final class Room {
 
     void broadcast() {
         RoomUpdate update = snapshot();
-        host.connection.send(update);
-        if (guest != null) {
+        if (host.connection != null) {
+            host.connection.send(update);
+        }
+        if (guest != null && guest.connection != null) {
             guest.connection.send(update);
         }
     }

@@ -10,6 +10,15 @@ public final class Protocol {
     private Protocol() {}
 
     public static final int DEFAULT_PORT = 5000;
+    public static final int HEARTBEAT_MS = 200;
+    public static final int SILENT_DROP_MS = 5000;
+    public static final int RECONNECT_GRACE_MS = 30_000;
+    public static final int RESUME_SECONDS = 3;
+    public static final String PING = "PING";
+    public static final String PONG = "PONG";
+    public static final String RECONNECT = "RECONNECT";
+    public static final String RECONNECT_FAILED = "RECONNECT_FAILED";
+    public static final String MATCH_STATUS = "MATCH_STATUS";
 
     // C→S
     public static final String HELLO = "HELLO";

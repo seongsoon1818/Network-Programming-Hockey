@@ -20,7 +20,10 @@ final class Lobby implements Runnable {
     private static final int INVITE_SECONDS = 15;
     private static final long INVITE_NANOS = TimeUnit.SECONDS.toNanos(INVITE_SECONDS);
     private static final long DECLINE_COOLDOWN_NANOS = TimeUnit.SECONDS.toNanos(10);
-    private static final long EXPIRY_CHECK_NANOS = TimeUnit.MILLISECONDS.toNanos(200);
+    private static final long TIMER_CHECK_NANOS = TimeUnit.MILLISECONDS.toNanos(50);
+    private static final long PAUSE_AFTER_NANOS = TimeUnit.MILLISECONDS.toNanos(500);
+    private static final long DROP_AFTER_NANOS = TimeUnit.MILLISECONDS.toNanos(Protocol.SILENT_DROP_MS);
+    private static final long RECONNECT_GRACE_NANOS = TimeUnit.MILLISECONDS.toNanos(Protocol.RECONNECT_GRACE_MS);
     private static final int INVITE_ROOM_SCORE = 5;
 
     private record PendingInvite(PlayerSession sender, PlayerSession recipient, Room room, long expiresAt) {}
@@ -35,6 +38,7 @@ final class Lobby implements Runnable {
     // 등록, 방 입장, 준비, 종료는 모두 이 로비 스레드에서 순서대로 처리한다.
     private final Map<ClientConnection, PlayerSession> players = new HashMap<>();
     private final Map<String, PlayerSession> playersByName = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+    private final Map<String, PlayerSession> playersByToken = new HashMap<>();
     private final Map<String, Room> rooms = new LinkedHashMap<>();
     private final Map<PlayerSession, PendingInvite> invitations = new HashMap<>();
     private final Map<InvitePair, Long> declineCooldowns = new HashMap<>();
@@ -43,8 +47,8 @@ final class Lobby implements Runnable {
         events.add(() -> handle(client, request));
     }
 
-    void postDisconnect(ClientConnection client) {
-        events.add(() -> unregister(client));
+    void postDisconnect(ClientConnection client, boolean intentional) {
+        events.add(() -> disconnect(client, intentional));
     }
 
     @Override
@@ -55,7 +59,8 @@ final class Lobby implements Runnable {
                 long now = System.nanoTime();
                 if (now - nextExpiryCheck >= 0) {
                     expireInvitations(now);
-                    nextExpiryCheck = now + EXPIRY_CHECK_NANOS;
+                    checkGameConnections(now);
+                    nextExpiryCheck = now + TIMER_CHECK_NANOS;
                 }
                 // 새 요청이 없어도 서버가 초대 만료를 처리한다.
                 Runnable event = events.poll(nextExpiryCheck - now, TimeUnit.NANOSECONDS);
@@ -73,11 +78,18 @@ final class Lobby implements Runnable {
             register(client, hello.nickname());
             return;
         }
+        if (request instanceof Reconnect reconnect) {
+            reconnect(client, reconnect.token());
+            return;
+        }
         // INPUT은 GAME_OVER를 받기 직전까지 올 수 있다.
         PlayerSession player = players.get(client);
+        if (player != null) {
+            player.lastSeen = System.nanoTime();
+        }
         if (request instanceof Input input) {
             if (player != null && player.room != null && player.room.started()) {
-                player.room.game.input(player.room.host == player ? 0 : 1, input);
+                player.room.game.input(player.room.host == player ? 0 : 1, player.epoch, input);
             }
             return;
         }
@@ -88,6 +100,7 @@ final class Lobby implements Runnable {
         switch (request) {
             case CreateRoom m -> createRoom(player, m);
             case JoinRoom m -> joinRoom(player, m.code());
+            case Ping m -> client.send(new Pong());
             case ListRooms m -> {
                 player.watchingRooms = true;
                 client.send(roomList());
@@ -123,6 +136,8 @@ final class Lobby implements Runnable {
         return switch (request) {
             case Hello m -> Protocol.HELLO;
             case Quit m -> Protocol.QUIT;
+            case Ping m -> Protocol.PING;
+            case Reconnect m -> Protocol.RECONNECT;
             case CreateRoom m -> Protocol.CREATE_ROOM;
             case JoinRoom m -> Protocol.JOIN_ROOM;
             case ListRooms m -> Protocol.LIST_ROOMS;
@@ -155,9 +170,43 @@ final class Lobby implements Runnable {
         PlayerSession player = new PlayerSession(client, nickname);
         players.put(client, player);
         playersByName.put(nickname, player);
+        playersByToken.put(player.token.toString(), player);
         client.send(new Welcome(player.token.toString()));
         publishUsers();
         logConnection(nickname, "님이 접속했습니다.");
+    }
+
+    private void reconnect(ClientConnection client, String token) {
+        PlayerSession player = playersByToken.get(token);
+        long now = System.nanoTime();
+        if (players.containsKey(client) || player == null || player.room == null || !player.room.started()) {
+            client.send(new ReconnectFailed(false));
+            return;
+        }
+        if (player.connection != null) {
+            if (isResponsive(player, now)) {
+                client.send(new ReconnectFailed(true));
+                return;
+            }
+            // 이전 소켓의 늦은 종료 이벤트는 연결 맵에서 더 이상 플레이어를 찾지 못한다.
+            disconnect(player.connection, false);
+        } else if (player.reconnectUntil == 0 || now - player.reconnectUntil >= 0) {
+            client.send(new ReconnectFailed(false));
+            return;
+        }
+
+        player.connection = client;
+        player.epoch++;
+        player.lastSeen = now;
+        player.reconnectUntil = 0;
+        players.put(client, player);
+        Room room = player.room;
+        // 새 소켓은 경기 메타데이터를 받은 뒤에 첫 상태 스냅샷을 받는다.
+        client.send(new Welcome(token));
+        client.send(room.snapshot());
+        client.send(new GameStart(room.code, room.host == player ? 0 : 1, room.targetScore));
+        updateGameConnections(room, now);
+        publishUsers();
     }
 
     private void createRoom(PlayerSession player, CreateRoom request) {
@@ -400,6 +449,7 @@ final class Lobby implements Runnable {
             fail(player.connection, Protocol.START, RoomFailReason.NOT_READY);
             return;
         }
+        room.host.lastSeen = room.guest.lastSeen = System.nanoTime();
         room.game = new GameRoom(room, result -> events.add(() -> finishGame(room, result)));
         room.broadcast();
         room.host.connection.send(new GameStart(room.code, 0, room.targetScore));
@@ -422,9 +472,11 @@ final class Lobby implements Runnable {
         room.game = null;
         room.guestReady = false;
         if (!hostConnected) {
+            forget(host);
             leaveRoom(host);
         }
         if (!guestConnected) {
+            forget(guest);
             leaveRoom(guest);
         }
         if (hostConnected && guestConnected) {
@@ -486,19 +538,63 @@ final class Lobby implements Runnable {
         client.send(new RoomFailed(command, reason));
     }
 
-    private void unregister(ClientConnection client) {
+    private void disconnect(ClientConnection client, boolean intentional) {
         PlayerSession player = players.remove(client);
         if (player != null) {
+            client.closeTransport();
+            player.connection = null;
             Room room = player.room;
             if (room != null && room.started()) {
-                room.game.forfeit(room.host == player ? 0 : 1);
+                long now = System.nanoTime();
+                if (intentional) {
+                    room.game.forfeit(room.host == player ? 0 : 1);
+                } else {
+                    player.reconnectUntil = now + RECONNECT_GRACE_NANOS;
+                }
+                updateGameConnections(room, now);
             } else {
+                forget(player);
                 leaveRoom(player);
             }
-            playersByName.remove(player.nickname);
             logConnection(player.nickname, "님이 접속을 종료했습니다.");
             publishMembership();
         }
+    }
+
+    private void forget(PlayerSession player) {
+        playersByName.remove(player.nickname);
+        playersByToken.remove(player.token.toString());
+    }
+
+    private void checkGameConnections(long now) {
+        for (Room room : rooms.values()) {
+            if (room.started()) {
+                checkGamePlayer(room, room.host, 0, now);
+                checkGamePlayer(room, room.guest, 1, now);
+                updateGameConnections(room, now);
+            }
+        }
+    }
+
+    private void checkGamePlayer(Room room, PlayerSession player, int side, long now) {
+        if (player.connection != null && now - player.lastSeen >= DROP_AFTER_NANOS) {
+            disconnect(player.connection, false);
+        }
+        if (player.reconnectUntil != 0 && now - player.reconnectUntil >= 0) {
+            room.game.forfeit(side);
+        }
+    }
+
+    private static boolean isResponsive(PlayerSession player, long now) {
+        return player.connection != null && now - player.lastSeen < PAUSE_AFTER_NANOS;
+    }
+
+    private static void updateGameConnections(Room room, long now) {
+        PlayerSession host = room.host;
+        PlayerSession guest = room.guest;
+        room.game.updateConnections(new GameRoom.Link(host.connection, host.epoch),
+                new GameRoom.Link(guest.connection, guest.epoch),
+                !isResponsive(host, now) || !isResponsive(guest, now));
     }
 
     private void logConnection(String nickname, String message) {
