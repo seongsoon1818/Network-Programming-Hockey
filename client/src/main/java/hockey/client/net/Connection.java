@@ -4,6 +4,9 @@ import hockey.common.protocol.Message.Hello;
 import hockey.common.protocol.Message.HelloFailReason;
 import hockey.common.protocol.Message.HelloFailed;
 import hockey.common.protocol.Message.Quit;
+import hockey.common.protocol.Message.Pong;
+import hockey.common.protocol.Message.Reconnect;
+import hockey.common.protocol.Message.ReconnectFailed;
 import hockey.common.protocol.Message.Reply;
 import hockey.common.protocol.Message.Request;
 import hockey.common.protocol.Message.Welcome;
@@ -41,6 +44,8 @@ public final class Connection implements Closeable {
         }
     }
 
+    public record ReconnectResult(Connection connection, boolean retryable) {}
+
     private static final int CONNECT_TIMEOUT_MS = 3000;
     private static final int HELLO_TIMEOUT_MS = 5000;
 
@@ -49,6 +54,7 @@ public final class Connection implements Closeable {
     private final DataOutputStream out;
     private final Session session;
     private volatile boolean closedByUs;
+    private volatile long lastReceivedAt = System.nanoTime();
 
     private Connection(Socket socket, DataInputStream in, DataOutputStream out, Session session) {
         this.socket = socket;
@@ -101,6 +107,44 @@ public final class Connection implements Closeable {
         return session;
     }
 
+    /** 같은 서버에 새 소켓으로 접속해 기존 경기 토큰을 제시한다. */
+    public ReconnectResult reconnect() throws IOException {
+        Socket replacement = new Socket();
+        try {
+            replacement.setTcpNoDelay(true);
+            replacement.connect(socket.getRemoteSocketAddress(), 1000);
+            replacement.setSoTimeout(1000);
+            DataInputStream input = new DataInputStream(new BufferedInputStream(replacement.getInputStream()));
+            DataOutputStream output = new DataOutputStream(new BufferedOutputStream(replacement.getOutputStream()));
+            MessageCodec.writeRequest(output, new Reconnect(session.token()));
+            return switch (MessageCodec.readReply(input)) {
+                case Welcome welcome -> {
+                    if (!welcome.token().equals(session.token())) {
+                        throw new ProtocolException("재접속 토큰이 일치하지 않습니다.");
+                    }
+                    replacement.setSoTimeout(0);
+                    yield new ReconnectResult(new Connection(replacement, input, output, session), false);
+                }
+                case ReconnectFailed failed -> {
+                    replacement.close();
+                    yield new ReconnectResult(null, failed.retryable());
+                }
+                default -> throw new ProtocolException("잘못된 재접속 응답입니다.");
+            };
+        } catch (IOException | RuntimeException e) {
+            try {
+                replacement.close();
+            } catch (IOException closeFailure) {
+                e.addSuppressed(closeFailure);
+            }
+            throw e;
+        }
+    }
+
+    public long lastReceivedAt() {
+        return lastReceivedAt;
+    }
+
     /** 수신 스레드를 시작한다. 한 번만 부를 것. */
     public void start(Listener listener) {
         Thread thread = new Thread(() -> receiveLoop(listener), "hockey-recv");
@@ -112,7 +156,11 @@ public final class Connection implements Closeable {
         try {
             while (true) {
                 // 모르는 명령이면 readReply가 ProtocolException을 던져 연결 끊김으로 처리된다.
-                listener.onMessage(MessageCodec.readReply(in));
+                Reply message = MessageCodec.readReply(in);
+                lastReceivedAt = System.nanoTime();
+                if (!(message instanceof Pong)) {
+                    listener.onMessage(message);
+                }
             }
         } catch (IOException e) {
             if (!closedByUs) {
@@ -124,6 +172,12 @@ public final class Connection implements Closeable {
 
     public synchronized void send(Request message) throws IOException {
         MessageCodec.writeRequest(out, message);
+    }
+
+    /** 통신 실패 시 기권 명령 없이 기존 소켓을 닫는다. */
+    public void abort() {
+        closedByUs = true;
+        closeSocket();
     }
 
     /** QUIT을 보내고 닫는다. 서버가 의도적 종료와 끊김을 구분할 수 있게 한다. */
