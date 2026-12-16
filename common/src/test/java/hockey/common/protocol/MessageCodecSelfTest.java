@@ -40,8 +40,7 @@ public final class MessageCodecSelfTest {
 
     private static void requestsRoundTrip() throws IOException {
         List<Request> requests = List.of(
-                new Hello("chan"), new Quit(), new Ping(), new Reconnect("token"),
-                new CreateRoom(5, false), new CreateRoom(3, true, "BUMPER"),
+                new Hello("chan"), new Quit(), new CreateRoom(5, false), new CreateRoom(3, true, "BUMPER"),
                 new CreateRoom(5, true, "NOPE"), new JoinRoom("K7Q2M"), new ListRooms(),
                 new Ready(true), new Settings(7, true), new Settings(10, false, "FORTRESS"), new Start(), new LeaveRoom(),
                 new Kick("bob"), new Invite("밥_2"), new InviteReply("chan", true), new InviteReply("chan", false),
@@ -62,8 +61,6 @@ public final class MessageCodecSelfTest {
         }
         List<Reply> replies = List.of(
                 new Welcome("token"), new HelloFailed(HelloFailReason.INVALID_NICKNAME),
-                new Pong(), new ReconnectFailed(true), new ReconnectFailed(false),
-                new MatchStatus(-1), new MatchStatus(3), new MatchStatus(0),
                 new RoomUpdate("K7Q2M", 5, false, true,
                         List.of(new RoomMember("chan", true, false), new RoomMember("bob", false, true))),
                 new RoomUpdate("HKY1", 7, true, "FORTRESS", false, List.of(new RoomMember("chan", true, false))),

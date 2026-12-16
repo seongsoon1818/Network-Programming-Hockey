@@ -32,7 +32,6 @@ public final class Predictor {
     private final double[] inputX = new double[HISTORY];
     private final double[] inputY = new double[HISTORY];
     private long nextSeq;
-    private long firstReplaySeq;
     private double opponentX, opponentY;
     // 화면에만 더하는 오차(예측 위치 → 직전까지 그리던 위치)
     private double puckErrX, puckErrY, opponentErrX, opponentErrY;
@@ -87,7 +86,7 @@ public final class Predictor {
         // 상대 입력은 알 수 없으므로 마지막으로 본 자리에 머문다고 가정한다.
         opponentX = s.malletX[opp];
         opponentY = s.malletY[opp];
-        long from = Math.max(Math.max(ackSeq + 1, firstReplaySeq), nextSeq - HISTORY);
+        long from = Math.max(Math.max(ackSeq + 1, 0), nextSeq - HISTORY);
         for (long seq = from; seq < nextSeq; seq++) {
             int i = (int) (seq % HISTORY);
             step(inputX[i], inputY[i]);
@@ -105,15 +104,6 @@ public final class Predictor {
         if (Math.hypot(opponentErrX, opponentErrY) > SNAP_DISTANCE) {
             opponentErrX = opponentErrY = 0;
         }
-    }
-
-    /** 경기 중지 상태에서는 서버가 보낸 좌표를 그대로 표시한다. */
-    void freeze(MatchSnapshot snapshot) {
-        predicted.restore(snapshot);
-        firstReplaySeq = nextSeq;
-        opponentX = state().malletX[1 - me];
-        opponentY = state().malletY[1 - me];
-        puckErrX = puckErrY = opponentErrX = opponentErrY = 0;
     }
 
     private void step(double targetX, double targetY) {

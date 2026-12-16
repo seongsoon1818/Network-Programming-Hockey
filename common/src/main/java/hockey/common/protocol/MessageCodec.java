@@ -22,11 +22,6 @@ public final class MessageCodec {
                 out.writeUTF(m.nickname());
             }
             case Quit m -> out.writeUTF(Protocol.QUIT);
-            case Ping m -> out.writeUTF(Protocol.PING);
-            case Reconnect m -> {
-                out.writeUTF(Protocol.RECONNECT);
-                out.writeUTF(m.token());
-            }
             case CreateRoom m -> {
                 out.writeUTF(Protocol.CREATE_ROOM);
                 out.writeInt(m.targetScore());
@@ -79,8 +74,6 @@ public final class MessageCodec {
         return switch (command) {
             case Protocol.HELLO -> new Hello(in.readUTF());
             case Protocol.QUIT -> new Quit();
-            case Protocol.PING -> new Ping();
-            case Protocol.RECONNECT -> new Reconnect(in.readUTF());
             case Protocol.CREATE_ROOM -> new CreateRoom(in.readInt(), in.readBoolean(), in.readUTF());
             case Protocol.JOIN_ROOM -> new JoinRoom(in.readUTF());
             case Protocol.LIST_ROOMS -> new ListRooms();
@@ -102,9 +95,6 @@ public final class MessageCodec {
         return switch (command) {
             case Protocol.WELCOME -> new Welcome(in.readUTF());
             case Protocol.HELLO_FAILED -> new HelloFailed(HelloFailReason.fromWire(in.readUTF()));
-            case Protocol.PONG -> new Pong();
-            case Protocol.RECONNECT_FAILED -> new ReconnectFailed(in.readBoolean());
-            case Protocol.MATCH_STATUS -> new MatchStatus(in.readInt());
             case Protocol.ROOM_UPDATE -> readRoom(in);
             case Protocol.ROOM_LIST -> readRooms(in);
             case Protocol.ROOM_LEFT -> new RoomLeft();
@@ -131,15 +121,6 @@ public final class MessageCodec {
             case HelloFailed m -> {
                 out.writeUTF(Protocol.HELLO_FAILED);
                 out.writeUTF(m.reason().name());
-            }
-            case Pong m -> out.writeUTF(Protocol.PONG);
-            case ReconnectFailed m -> {
-                out.writeUTF(Protocol.RECONNECT_FAILED);
-                out.writeBoolean(m.retryable());
-            }
-            case MatchStatus m -> {
-                out.writeUTF(Protocol.MATCH_STATUS);
-                out.writeInt(m.seconds());
             }
             case RoomUpdate m -> {
                 out.writeUTF(Protocol.ROOM_UPDATE);
