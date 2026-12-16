@@ -7,6 +7,7 @@ import hockey.common.rules.MatchEngine.Phase;
 import java.io.BufferedReader;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
+import java.io.EOFException;
 import java.io.IOException;
 import java.net.Socket;
 import java.nio.file.Path;
@@ -39,7 +40,8 @@ public final class LobbySelfTest {
                 normalGame(port);
                 concurrentJoin(port);
                 disconnectCleanup(port);
-                System.out.println("LobbySelfTest: 접속·방·권한·동시 입장·연결 종료 모두 통과");
+                invitations(port);
+                System.out.println("LobbySelfTest: 접속·방·경기·초대 모두 통과");
             } finally {
                 server.destroy();
                 if (!server.waitFor(5, TimeUnit.SECONDS)) {
@@ -247,12 +249,12 @@ public final class LobbySelfTest {
                     var first = workers.submit(() -> {
                         barrier.await();
                         left.send(new JoinRoom(code));
-                        return left.read();
+                        return left.readWithoutUsers();
                     });
                     var second = workers.submit(() -> {
                         barrier.await();
                         right.send(new JoinRoom(code));
-                        return right.read();
+                        return right.readWithoutUsers();
                     });
                     List<Reply> replies = List.of(first.get(5, TimeUnit.SECONDS), second.get(5, TimeUnit.SECONDS));
                     check(replies.stream().filter(r -> r instanceof RoomUpdate).count() == 1, "마지막 자리 한 명 성공");
@@ -277,7 +279,7 @@ public final class LobbySelfTest {
             guest.socket.close();
             check(host.next(RoomUpdate.class).members().size() == 1, "EOF 게스트 퇴장");
             host.send(new Quit());
-            check(host.in.read() == -1, "QUIT 연결 닫기");
+            host.expectClosed();
             other.send(new Settings(3, false));
             RoomUpdate ownRoom = other.next(RoomUpdate.class);
             check(ownRoom.code().equals(otherCode) && ownRoom.members().size() == 1, "다른 방 상태 유지");
@@ -289,6 +291,68 @@ public final class LobbySelfTest {
             host.socket.close();
             check(guest.next(RoomUpdate.class).members().equals(List.of(new RoomMember("승계손님", true, false))),
                     "EOF 방장 승계");
+        }
+    }
+
+    private static void invitations(int port) throws Exception {
+        try (Peer host = login(port, "초대방장"); Peer guest = login(port, "초대손님");
+             Peer second = login(port, "두번째"); Peer other = login(port, "경쟁방장")) {
+            host.usersWith(names -> names.containsAll(List.of("초대방장", "초대손님", "두번째", "경쟁방장")));
+            host.send(new Invite("없는사람"));
+            host.failure("INVITE", RoomFailReason.NO_SUCH_USER);
+            host.send(new Invite("초대방장"));
+            host.failure("INVITE", RoomFailReason.USER_BUSY);
+
+            host.send(new Invite("초대손님"));
+            RoomUpdate room = host.next(RoomUpdate.class);
+            check(!room.isPublic() && room.targetScore() == 5 && room.map().equals("CLASSIC"),
+                    "로비 초대는 5점 기본 맵 비공개 방 생성");
+            check(guest.next(Invited.class).equals(new Invited("초대방장", 15)), "초대 팝업 필드");
+            guest.usersWith(names -> !names.contains("초대방장") && names.contains("초대손님"));
+            other.send(new Invite("초대손님"));
+            other.failure("INVITE", RoomFailReason.USER_BUSY);
+            guest.send(new InviteReply("경쟁방장", true));
+            guest.failure("INVITE_REPLY", RoomFailReason.NO_SUCH_INVITE);
+            guest.send(new InviteReply("초대방장", false));
+            check(host.next(InviteResult.class).equals(new InviteResult("초대손님", InviteOutcome.DECLINED)),
+                    "거절 응답");
+            host.send(new Invite("초대손님"));
+            host.failure("INVITE", RoomFailReason.USER_BUSY);
+
+            host.send(new Invite("두번째"));
+            second.next(Invited.class);
+            second.socket.setSoTimeout(20_000);
+            // 두 번째 요청에 응답하지 않아도 서버 타이머가 끝낸다.
+            check(second.next(InviteCancelled.class).equals(new InviteCancelled("초대방장")), "15초 만료 팝업 종료");
+            check(host.next(InviteResult.class).equals(new InviteResult("두번째", InviteOutcome.EXPIRED)), "만료 결과");
+            second.send(new InviteReply("초대방장", true));
+            second.failure("INVITE_REPLY", RoomFailReason.NO_SUCH_INVITE);
+
+            host.send(new Invite("초대손님"));
+            guest.next(Invited.class);
+            host.send(new Invite("두번째"));
+            second.next(Invited.class);
+            guest.send(new InviteReply("초대방장", true));
+            sameRoom(host, guest, r -> r.code().equals(room.code()) && r.members().size() == 2);
+            check(host.next(InviteResult.class).equals(new InviteResult("초대손님", InviteOutcome.ACCEPTED)),
+                    "10초 경과 후 재초대와 수락");
+            second.next(InviteCancelled.class);
+            host.failure("INVITE", RoomFailReason.NO_SUCH_INVITE);
+            host.usersWith(names -> !names.contains("초대손님") && names.contains("두번째"));
+            guest.send(new Invite("두번째"));
+            guest.failure("INVITE", RoomFailReason.HOST_ONLY);
+            host.send(new Invite("두번째"));
+            host.failure("INVITE", RoomFailReason.FULL);
+            guest.send(new LeaveRoom());
+            guest.next(RoomLeft.class);
+            host.next(RoomUpdate.class);
+            second.usersWith(names -> names.contains("초대손님"));
+            host.send(new Invite("두번째"));
+            second.next(Invited.class);
+            host.send(new Quit());
+            check(second.next(InviteCancelled.class).equals(new InviteCancelled("초대방장")), "방장 연결 종료로 취소");
+            second.send(new InviteReply("초대방장", true));
+            second.failure("INVITE_REPLY", RoomFailReason.NO_SUCH_INVITE);
         }
     }
 
@@ -331,9 +395,32 @@ public final class LobbySelfTest {
             return MessageCodec.readReply(in);
         }
 
+        Reply readWithoutUsers() throws IOException {
+            Reply reply;
+            do {
+                reply = read();
+            } while (reply instanceof UserList);
+            return reply;
+        }
+
+        void expectClosed() throws IOException {
+            try {
+                throw new AssertionError("연결이 닫히기 전에 받은 메시지: " + readWithoutUsers());
+            } catch (EOFException expected) {
+                // 대기 중이던 접속자 목록을 제외하면 연결은 닫혀야 한다.
+            }
+        }
+
+        void usersWith(Predicate<List<String>> condition) throws IOException {
+            while (!condition.test(next(UserList.class).names())) {
+                // 이전 목록 알림부터 순서대로 소비한다.
+            }
+        }
+
         <T extends Reply> T next(Class<T> type) throws IOException {
             Reply reply = read();
             while ((reply instanceof RoomList && type != RoomList.class)
+                    || (reply instanceof UserList && type != UserList.class)
                     || (reply instanceof State && type != State.class)) {
                 reply = read();
             }

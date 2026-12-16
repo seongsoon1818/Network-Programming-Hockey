@@ -7,20 +7,37 @@ import hockey.common.protocol.Protocol;
 import java.security.SecureRandom;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
 
 final class Lobby implements Runnable {
     private static final String CODE_CHARACTERS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+    private static final int INVITE_SECONDS = 15;
+    private static final long INVITE_NANOS = TimeUnit.SECONDS.toNanos(INVITE_SECONDS);
+    private static final long DECLINE_COOLDOWN_NANOS = TimeUnit.SECONDS.toNanos(10);
+    private static final long EXPIRY_CHECK_NANOS = TimeUnit.MILLISECONDS.toNanos(200);
+    private static final int INVITE_ROOM_SCORE = 5;
+
+    private record PendingInvite(PlayerSession sender, PlayerSession recipient, Room room, long expiresAt) {}
+    private record InvitePair(String sender, String recipient) {
+        InvitePair(PlayerSession sender, PlayerSession recipient) {
+            this(Nicknames.key(sender.nickname), Nicknames.key(recipient.nickname));
+        }
+    }
+
     private final SecureRandom random = new SecureRandom();
     private final BlockingQueue<Runnable> events = new LinkedBlockingQueue<>();
     // 등록, 방 입장, 준비, 종료는 모두 이 로비 스레드에서 순서대로 처리한다.
     private final Map<ClientConnection, PlayerSession> players = new HashMap<>();
     private final Map<String, PlayerSession> playersByName = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
     private final Map<String, Room> rooms = new LinkedHashMap<>();
+    private final Map<PlayerSession, PendingInvite> invitations = new HashMap<>();
+    private final Map<InvitePair, Long> declineCooldowns = new HashMap<>();
 
     void post(ClientConnection client, Request request) {
         events.add(() -> handle(client, request));
@@ -32,9 +49,19 @@ final class Lobby implements Runnable {
 
     @Override
     public void run() {
+        long nextExpiryCheck = System.nanoTime();
         try {
             while (!Thread.currentThread().isInterrupted()) {
-                events.take().run();
+                long now = System.nanoTime();
+                if (now - nextExpiryCheck >= 0) {
+                    expireInvitations(now);
+                    nextExpiryCheck = now + EXPIRY_CHECK_NANOS;
+                }
+                // 새 요청이 없어도 서버가 초대 만료를 처리한다.
+                Runnable event = events.poll(nextExpiryCheck - now, TimeUnit.NANOSECONDS);
+                if (event != null) {
+                    event.run();
+                }
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -78,7 +105,7 @@ final class Lobby implements Runnable {
                 if (requireWaitingRoom(player, Protocol.LEAVE_ROOM) != null) {
                     leaveRoom(player);
                     client.send(new RoomLeft());
-                    publishRooms();
+                    publishMembership();
                 }
             }
             case Kick m -> {
@@ -86,8 +113,8 @@ final class Lobby implements Runnable {
                     fail(client, Protocol.KICK, RoomFailReason.UNKNOWN);
                 }
             }
-            case Invite m -> fail(client, Protocol.INVITE, RoomFailReason.UNKNOWN);
-            case InviteReply m -> fail(client, Protocol.INVITE_REPLY, RoomFailReason.NO_SUCH_INVITE);
+            case Invite m -> invite(player, m.name());
+            case InviteReply m -> replyToInvite(player, m);
             default -> throw new IllegalArgumentException("로비에서 처리할 수 없는 요청입니다.");
         }
     }
@@ -129,6 +156,7 @@ final class Lobby implements Runnable {
         players.put(client, player);
         playersByName.put(nickname, player);
         client.send(new Welcome(player.token.toString()));
+        publishUsers();
         logConnection(nickname, "님이 접속했습니다.");
     }
 
@@ -141,11 +169,16 @@ final class Lobby implements Runnable {
             fail(player.connection, Protocol.CREATE_ROOM, RoomFailReason.INVALID_SETTINGS);
             return;
         }
-        Room room = new Room(newCode(), player, request.targetScore(), request.isPublic());
+        openRoom(player, request.targetScore(), request.isPublic());
+        publishMembership();
+    }
+
+    private Room openRoom(PlayerSession player, int targetScore, boolean isPublic) {
+        Room room = new Room(newCode(), player, targetScore, isPublic);
         rooms.put(room.code, room);
         player.room = room;
         room.broadcast();
-        publishRooms();
+        return room;
     }
 
     private String newCode() {
@@ -179,11 +212,122 @@ final class Lobby implements Runnable {
             return;
         }
         // 마지막 자리 검사와 배정이 한 이벤트 안에서 끝난다.
+        seatGuest(player, room);
+        publishMembership();
+    }
+
+    private void seatGuest(PlayerSession player, Room room) {
         room.guest = player;
         room.guestReady = false;
         player.room = room;
         room.broadcast();
-        publishRooms();
+    }
+
+    private void invite(PlayerSession sender, String name) {
+        Room room = sender.room;
+        if (room != null) {
+            RoomFailReason reason = room.started() ? RoomFailReason.STARTED
+                    : room.host != sender ? RoomFailReason.HOST_ONLY
+                    : room.guest != null ? RoomFailReason.FULL : null;
+            if (reason != null) {
+                fail(sender.connection, Protocol.INVITE, reason);
+                return;
+            }
+        }
+
+        PlayerSession recipient = playersByName.get(name.strip());
+        if (recipient == null) {
+            fail(sender.connection, Protocol.INVITE, RoomFailReason.NO_SUCH_USER);
+            return;
+        }
+        long now = System.nanoTime();
+        Long retryAt = declineCooldowns.get(new InvitePair(sender, recipient));
+        if (recipient == sender || recipient.room != null || activeInvitation(recipient, now) != null
+                || (retryAt != null && now - retryAt < 0)) {
+            fail(sender.connection, Protocol.INVITE, RoomFailReason.USER_BUSY);
+            return;
+        }
+
+        boolean created = room == null;
+        if (created) {
+            room = openRoom(sender, INVITE_ROOM_SCORE, false);
+        }
+        invitations.put(recipient, new PendingInvite(sender, recipient, room, System.nanoTime() + INVITE_NANOS));
+        recipient.connection.send(new Invited(sender.nickname, INVITE_SECONDS));
+        if (created) {
+            publishMembership();
+        }
+    }
+
+    private void replyToInvite(PlayerSession recipient, InviteReply reply) {
+        long now = System.nanoTime();
+        PendingInvite invite = activeInvitation(recipient, now);
+        if (invite == null || !invite.sender.nickname.equalsIgnoreCase(reply.inviter())) {
+            fail(recipient.connection, Protocol.INVITE_REPLY, RoomFailReason.NO_SUCH_INVITE);
+            return;
+        }
+        invitations.remove(recipient);
+        if (!reply.accept()) {
+            declineCooldowns.put(new InvitePair(invite.sender, recipient), now + DECLINE_COOLDOWN_NANOS);
+            invite.sender.connection.send(new InviteResult(recipient.nickname, InviteOutcome.DECLINED));
+            return;
+        }
+
+        seatGuest(recipient, invite.room);
+        invite.sender.connection.send(new InviteResult(recipient.nickname, InviteOutcome.ACCEPTED));
+        publishMembership();
+    }
+
+    private PendingInvite activeInvitation(PlayerSession recipient, long now) {
+        PendingInvite invite = invitations.get(recipient);
+        if (invite != null && (now - invite.expiresAt >= 0 || !isAvailable(invite))) {
+            invitations.remove(recipient);
+            notifyCancelled(invite, now - invite.expiresAt >= 0);
+            return null;
+        }
+        return invite;
+    }
+
+    private void expireInvitations(long now) {
+        invitations.values().removeIf(invite -> {
+            if (now - invite.expiresAt < 0) {
+                return false;
+            }
+            notifyCancelled(invite, true);
+            return true;
+        });
+        declineCooldowns.values().removeIf(retryAt -> now - retryAt >= 0);
+    }
+
+    private void cancelUnavailableInvitations() {
+        long now = System.nanoTime();
+        invitations.values().removeIf(invite -> {
+            if (isAvailable(invite)) {
+                return false;
+            }
+            notifyCancelled(invite, now - invite.expiresAt >= 0);
+            return true;
+        });
+    }
+
+    private boolean isAvailable(PendingInvite invite) {
+        return invite.sender.room == invite.room && invite.room.host == invite.sender
+                && invite.room.guest == null && !invite.room.started()
+                && players.containsKey(invite.sender.connection)
+                && invite.recipient.room == null && players.containsKey(invite.recipient.connection);
+    }
+
+    private void notifyCancelled(PendingInvite invite, boolean expired) {
+        if (players.containsKey(invite.recipient.connection)) {
+            invite.recipient.connection.send(new InviteCancelled(invite.sender.nickname));
+        }
+        if (players.containsKey(invite.sender.connection)) {
+            if (expired) {
+                invite.sender.connection.send(new InviteResult(invite.recipient.nickname, InviteOutcome.EXPIRED));
+            } else {
+                fail(invite.sender.connection, Protocol.INVITE, RoomFailReason.NO_SUCH_INVITE);
+            }
+        }
     }
 
     private void rejectLobbyJoin(PlayerSession player, RoomFailReason reason) {
@@ -286,7 +430,7 @@ final class Lobby implements Runnable {
         if (hostConnected && guestConnected) {
             room.broadcast();
         }
-        publishRooms();
+        publishMembership();
     }
 
     private void leaveRoom(PlayerSession player) {
@@ -322,6 +466,22 @@ final class Lobby implements Runnable {
         }
     }
 
+    private void publishUsers() {
+        List<String> names = playersByName.values().stream()
+                .filter(player -> player.room == null)
+                .map(player -> player.nickname).toList();
+        UserList list = new UserList(names);
+        for (PlayerSession player : players.values()) {
+            player.connection.send(list);
+        }
+    }
+
+    private void publishMembership() {
+        cancelUnavailableInvitations();
+        publishRooms();
+        publishUsers();
+    }
+
     private static void fail(ClientConnection client, String command, RoomFailReason reason) {
         client.send(new RoomFailed(command, reason));
     }
@@ -337,7 +497,7 @@ final class Lobby implements Runnable {
             }
             playersByName.remove(player.nickname);
             logConnection(player.nickname, "님이 접속을 종료했습니다.");
-            publishRooms();
+            publishMembership();
         }
     }
 
