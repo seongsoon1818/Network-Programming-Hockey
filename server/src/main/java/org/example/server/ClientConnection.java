@@ -25,10 +25,12 @@ final class ClientConnection implements Runnable {
     public void run() {
         Thread sender = new Thread(this::writeReplies, "sender-" + socket.getPort());
         sender.start();
+        boolean quit = false;
         try (socket; DataInputStream in = new DataInputStream(socket.getInputStream())) {
             while (true) {
                 Message.Request request = MessageCodec.readRequest(in);
                 if (request instanceof Message.Quit) {
+                    quit = true;
                     return;
                 }
                 lobby.post(this, request);
@@ -39,12 +41,22 @@ final class ClientConnection implements Runnable {
             System.err.println("클라이언트 수신 종료: " + e.getMessage());
         } finally {
             sender.interrupt();
-            lobby.postDisconnect(this);
+            lobby.postDisconnect(this, quit);
         }
     }
 
     void send(Message.Reply reply) {
-        replies.add(reply);
+        if (!socket.isClosed()) {
+            replies.add(reply);
+        }
+    }
+
+    void closeTransport() {
+        try {
+            socket.close();
+        } catch (IOException e) {
+            System.err.println("소켓 정리 실패: " + e.getMessage());
+        }
     }
 
     private void writeReplies() {
@@ -62,11 +74,7 @@ final class ClientConnection implements Runnable {
             }
         } finally {
             // 송신 실패 때에도 소켓을 닫아 readUTF()에서 기다리는 수신 스레드를 깨운다.
-            try {
-                socket.close();
-            } catch (IOException e) {
-                System.err.println("소켓 정리 실패: " + e.getMessage());
-            }
+            closeTransport();
         }
     }
 }

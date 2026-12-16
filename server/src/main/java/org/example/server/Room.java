@@ -1,5 +1,7 @@
 package org.example.server;
 
+import hockey.common.physics.GameMap;
+import hockey.common.protocol.Message.GameStart;
 import hockey.common.protocol.Message.RoomInfo;
 import hockey.common.protocol.Message.RoomMember;
 import hockey.common.protocol.Message.RoomUpdate;
@@ -16,6 +18,7 @@ final class Room {
     PlayerSession guest;
     int targetScore;
     boolean isPublic;
+    GameMap map;
     boolean guestReady;
     GameRoom game;
 
@@ -23,11 +26,12 @@ final class Room {
         return game != null;
     }
 
-    Room(String code, PlayerSession host, int targetScore, boolean isPublic) {
+    Room(String code, PlayerSession host, int targetScore, boolean isPublic, GameMap map) {
         this.code = code;
         this.host = host;
         this.targetScore = targetScore;
         this.isPublic = isPublic;
+        this.map = map;
     }
 
     static boolean validScore(int score) {
@@ -40,17 +44,23 @@ final class Room {
         if (guest != null) {
             members.add(new RoomMember(guest.nickname, false, guestReady));
         }
-        return new RoomUpdate(code, targetScore, isPublic, started(), members);
+        return new RoomUpdate(code, targetScore, isPublic, map.name(), started(), members);
     }
 
     RoomInfo summary() {
-        return new RoomInfo(code, host.nickname, targetScore, guest == null ? 1 : 2);
+        return new RoomInfo(code, host.nickname, targetScore, map.name(), guest == null ? 1 : 2);
+    }
+
+    GameStart gameStart(int side) {
+        return new GameStart(code, side, targetScore, map.name());
     }
 
     void broadcast() {
         RoomUpdate update = snapshot();
-        host.connection.send(update);
-        if (guest != null) {
+        if (host.connection != null) {
+            host.connection.send(update);
+        }
+        if (guest != null && guest.connection != null) {
             guest.connection.send(update);
         }
     }
