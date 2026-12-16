@@ -8,6 +8,7 @@ import hockey.client.model.RoomSummary;
 import hockey.client.model.RoomView;
 import hockey.client.model.RoomView.Member;
 import hockey.client.net.Session;
+import hockey.common.physics.GameMap;
 
 import javax.imageio.ImageIO;
 import javax.swing.JFrame;
@@ -130,8 +131,8 @@ public final class UiPreview {
             }
 
             @Override
-            public void practice() {
-                holder[0].showStatus("연습 모드 요청", false);
+            public void practice(GameMap map) {
+                holder[0].showStatus("연습 모드 요청 · " + map, false);
             }
 
             @Override
@@ -148,9 +149,9 @@ public final class UiPreview {
 
     private static List<RoomSummary> sampleRooms() {
         return List.of(
-                new RoomSummary("AB12", "seongjin", 5, 1),
-                new RoomSummary("K7Q9X", "player3", 7, 2),
-                new RoomSummary("HKY1", "하키왕", 3, 1));
+                new RoomSummary("AB12", "seongjin", 5, "CLASSIC", 1),
+                new RoomSummary("K7Q9X", "player3", 7, "BUMPER", 2),
+                new RoomSummary("HKY1", "하키왕", 3, "FORTRESS", 1));
     }
 
     /** 버튼을 누르면 서버 대신 여기서 방 상태를 바꿔 다시 그린다. */
@@ -209,7 +210,7 @@ public final class UiPreview {
         current[0] = asHost
                 ? new RoomView("AB12", RoomSettings.DEFAULT,
                         List.of(new Member(me, true, false), new Member("seongjin", false, true)), me)
-                : new RoomView("AB12", new RoomSettings(7, false),
+                : new RoomView("AB12", new RoomSettings(7, false, GameMap.FORTRESS),
                         List.of(new Member("seongjin", true, false), new Member(me, false, false)), me);
         panel.showRoom(current[0]);
         return panel;
@@ -235,6 +236,23 @@ public final class UiPreview {
         }
         saveServePngs(dir);
         saveOnlinePngs(dir);
+        saveMapPngs(dir);
+    }
+
+    /** 장애물 맵을 두 시점으로. 1P와 2P가 같은 모양으로 보여야 한다(맵은 180도 대칭). */
+    private static void saveMapPngs(File dir) {
+        for (GameMap map : new GameMap[] {GameMap.BUMPER, GameMap.FORTRESS}) {
+            for (int me = 0; me < 2; me++) {
+                GamePanel game = new GamePanel(() -> {});
+                PracticeMatch match = new PracticeMatch(me, "chan", 5, map);
+                for (int i = 0; i < 240; i++) {
+                    match.tick(map.width() / 2 - 60, me == 0 ? map.height() * 0.6 : map.height() * 0.4);
+                }
+                game.start(match, "미리보기 · " + map + " · " + (me + 1) + "P 시점");
+                save(game, 520, 860, new File(dir, "game-" + map.name().toLowerCase() + "-p" + me + ".png"));
+                game.stop();
+            }
+        }
     }
 
     /** 온라인 판 글씨: 서버 상태를 기다리는 중, 상대가 나가 이김, 연결 끊김. 서버 없이 만든다. */

@@ -26,6 +26,7 @@ public final class MessageCodec {
                 out.writeUTF(Protocol.CREATE_ROOM);
                 out.writeInt(m.targetScore());
                 out.writeBoolean(m.isPublic());
+                out.writeUTF(m.map());
             }
             case JoinRoom m -> {
                 out.writeUTF(Protocol.JOIN_ROOM);
@@ -40,6 +41,7 @@ public final class MessageCodec {
                 out.writeUTF(Protocol.SETTINGS);
                 out.writeInt(m.targetScore());
                 out.writeBoolean(m.isPublic());
+                out.writeUTF(m.map());
             }
             case Start m -> out.writeUTF(Protocol.START);
             case LeaveRoom m -> out.writeUTF(Protocol.LEAVE_ROOM);
@@ -72,11 +74,11 @@ public final class MessageCodec {
         return switch (command) {
             case Protocol.HELLO -> new Hello(in.readUTF());
             case Protocol.QUIT -> new Quit();
-            case Protocol.CREATE_ROOM -> new CreateRoom(in.readInt(), in.readBoolean());
+            case Protocol.CREATE_ROOM -> new CreateRoom(in.readInt(), in.readBoolean(), in.readUTF());
             case Protocol.JOIN_ROOM -> new JoinRoom(in.readUTF());
             case Protocol.LIST_ROOMS -> new ListRooms();
             case Protocol.READY -> new Ready(in.readBoolean());
-            case Protocol.SETTINGS -> new Settings(in.readInt(), in.readBoolean());
+            case Protocol.SETTINGS -> new Settings(in.readInt(), in.readBoolean(), in.readUTF());
             case Protocol.START -> new Start();
             case Protocol.LEAVE_ROOM -> new LeaveRoom();
             case Protocol.KICK -> new Kick(in.readUTF());
@@ -97,7 +99,7 @@ public final class MessageCodec {
             case Protocol.ROOM_LIST -> readRooms(in);
             case Protocol.ROOM_LEFT -> new RoomLeft();
             case Protocol.ROOM_FAILED -> new RoomFailed(in.readUTF(), RoomFailReason.fromWire(in.readUTF()));
-            case Protocol.GAME_START -> new GameStart(in.readUTF(), in.readInt(), in.readInt());
+            case Protocol.GAME_START -> new GameStart(in.readUTF(), in.readInt(), in.readInt(), in.readUTF());
             case Protocol.USER_LIST -> readUsers(in);
             case Protocol.INVITED -> new Invited(in.readUTF(), in.readInt());
             case Protocol.INVITE_RESULT -> new InviteResult(in.readUTF(), InviteOutcome.fromWire(in.readUTF()));
@@ -125,6 +127,7 @@ public final class MessageCodec {
                 out.writeUTF(m.code());
                 out.writeInt(m.targetScore());
                 out.writeBoolean(m.isPublic());
+                out.writeUTF(m.map());
                 out.writeBoolean(m.started());
                 out.writeInt(m.members().size());
                 for (RoomMember member : m.members()) {
@@ -140,6 +143,7 @@ public final class MessageCodec {
                     out.writeUTF(room.code());
                     out.writeUTF(room.hostName());
                     out.writeInt(room.targetScore());
+                    out.writeUTF(room.map());
                     out.writeInt(room.playerCount());
                 }
             }
@@ -154,6 +158,7 @@ public final class MessageCodec {
                 out.writeUTF(m.code());
                 out.writeInt(m.side());
                 out.writeInt(m.targetScore());
+                out.writeUTF(m.map());
             }
             case UserList m -> {
                 out.writeUTF(Protocol.USER_LIST);
@@ -243,6 +248,7 @@ public final class MessageCodec {
         String code = in.readUTF();
         int score = in.readInt();
         boolean isPublic = in.readBoolean();
+        String map = in.readUTF();
         boolean started = in.readBoolean();
         int count = readCount(in);
         if (count > 2) {
@@ -252,14 +258,14 @@ public final class MessageCodec {
         for (int i = 0; i < count; i++) {
             members.add(new RoomMember(in.readUTF(), in.readBoolean(), in.readBoolean()));
         }
-        return new RoomUpdate(code, score, isPublic, started, members);
+        return new RoomUpdate(code, score, isPublic, map, started, members);
     }
 
     private static RoomList readRooms(DataInputStream in) throws IOException {
         int count = readCount(in);
         List<RoomInfo> rooms = new ArrayList<>();
         for (int i = 0; i < count; i++) {
-            rooms.add(new RoomInfo(in.readUTF(), in.readUTF(), in.readInt(), in.readInt()));
+            rooms.add(new RoomInfo(in.readUTF(), in.readUTF(), in.readInt(), in.readUTF(), in.readInt()));
         }
         return new RoomList(rooms);
     }

@@ -1,5 +1,6 @@
 package hockey.client.game;
 
+import hockey.common.physics.GameMap;
 import hockey.common.physics.GameState;
 import hockey.common.rules.MatchEngine;
 import hockey.common.rules.ServeRules;
@@ -19,7 +20,37 @@ public final class PracticeMatchSelfTest {
             holdingTooLongLosesServe(me);
         }
         firstServeIsRandom();
+        for (GameMap map : new GameMap[] {GameMap.BUMPER, GameMap.FORTRESS}) {
+            for (int me = 0; me < 2; me++) {
+                playsToTheEndOn(map, me);
+            }
+        }
         System.out.println("PracticeMatchSelfTest: 통과");
+    }
+
+    /** 장애물 맵에서도 연습 상대와 판이 끝까지 진행되고, 퍽이 경기장 밖으로 나가지 않는다. */
+    private static void playsToTheEndOn(GameMap map, int me) {
+        PracticeMatch match = new PracticeMatch(me, "나", 3, map, new Random(5 + me));
+        check(match.map() == map && match.state().map == map, map + ": 판의 맵");
+        Random random = new Random(17 + me);
+        double tx = map.width() / 2, ty = map.centerY();
+        int limit = 60 * TICK_RATE * 30;
+        for (int ticks = 0; match.phase() != MatchEngine.Phase.FINISHED && ticks < limit; ticks++) {
+            if (ticks % 20 == 0) {
+                GameState s = match.state();
+                boolean chase = random.nextInt(3) > 0;
+                tx = chase ? s.puckX : random.nextDouble() * map.width();
+                ty = chase ? s.puckY : random.nextDouble() * map.height();
+            }
+            match.tick(tx, ty);
+            GameState s = match.state();
+            check(s.puckX >= 0 && s.puckX <= map.width() && s.puckY >= -PUCK_RADIUS
+                    && s.puckY <= map.height() + PUCK_RADIUS, map + ": 퍽 범위");
+            if (match.phase() == MatchEngine.Phase.GOAL) {
+                check(ServeRules.sideOf(s.puckY, map.centerY()) == match.server(), map + ": 골 뒤 퍽은 실점한 쪽 진영");
+            }
+        }
+        check(match.phase() == MatchEngine.Phase.FINISHED, map + ": 30분 안에 판이 끝남(me=" + me + ")");
     }
 
     private static void countdownHoldsPuck(int me, int server) {

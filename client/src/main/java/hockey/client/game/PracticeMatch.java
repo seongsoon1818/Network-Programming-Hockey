@@ -1,5 +1,6 @@
 package hockey.client.game;
 
+import hockey.common.physics.GameMap;
 import hockey.common.physics.GameState;
 import hockey.common.rules.MatchEngine;
 import hockey.common.rules.MatchEngine.Phase;
@@ -18,14 +19,22 @@ public final class PracticeMatch implements Match {
     private final PracticeBot bot;
 
     public PracticeMatch(int me, String myName, int targetScore) {
-        this(me, myName, targetScore, new Random());
+        this(me, myName, targetScore, GameMap.CLASSIC);
+    }
+
+    public PracticeMatch(int me, String myName, int targetScore, GameMap map) {
+        this(me, myName, targetScore, map, new Random());
     }
 
     /** 첫 서브를 정할 난수를 고정할 수 있다(테스트용). */
     PracticeMatch(int me, String myName, int targetScore, RandomGenerator random) {
+        this(me, myName, targetScore, GameMap.CLASSIC, random);
+    }
+
+    PracticeMatch(int me, String myName, int targetScore, GameMap map, RandomGenerator random) {
         this.me = me;
         this.myName = myName;
-        this.engine = new MatchEngine(targetScore, random);
+        this.engine = new MatchEngine(targetScore, map, random);
         this.bot = new PracticeBot(1 - me);
     }
 

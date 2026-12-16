@@ -1,11 +1,20 @@
 package hockey.common.protocol;
 
+import hockey.common.physics.GameMap;
 import hockey.common.rules.MatchSnapshot;
 
 import java.util.List;
 
-/** 서버·클라이언트가 주고받는 메시지. 직렬화는 {@link MessageCodec}이 맡는다. */
+/**
+ * 서버·클라이언트가 주고받는 메시지. 직렬화는 {@link MessageCodec}이 맡는다.
+ *
+ * 맵(map)은 {@link GameMap}의 이름 문자열 그대로 둔다. 서버가 모르는 이름을 INVALID_SETTINGS로 거절하려면
+ * 받은 값을 그대로 알아야 해서다. 맵 필드가 생기기 전의 생성자는 기본 맵({@link #DEFAULT_MAP})으로 남겨 두었다.
+ */
 public sealed interface Message {
+
+    /** 맵을 정하지 않았을 때의 맵 이름. */
+    String DEFAULT_MAP = GameMap.CLASSIC.name();
 
     /** 클라이언트가 보내는 메시지. */
     sealed interface Request extends Message {}
@@ -18,11 +27,19 @@ public sealed interface Message {
     /** 의도적 종료. 서버는 이 메시지를 받으면 연결을 정리한다. */
     record Quit() implements Request {}
 
-    record CreateRoom(int targetScore, boolean isPublic) implements Request {}
+    record CreateRoom(int targetScore, boolean isPublic, String map) implements Request {
+        public CreateRoom(int targetScore, boolean isPublic) {
+            this(targetScore, isPublic, DEFAULT_MAP);
+        }
+    }
     record JoinRoom(String code) implements Request {}
     record ListRooms() implements Request {}
     record Ready(boolean ready) implements Request {}
-    record Settings(int targetScore, boolean isPublic) implements Request {}
+    record Settings(int targetScore, boolean isPublic, String map) implements Request {
+        public Settings(int targetScore, boolean isPublic) {
+            this(targetScore, isPublic, DEFAULT_MAP);
+        }
+    }
     record Start() implements Request {}
     record LeaveRoom() implements Request {}
 
@@ -42,12 +59,20 @@ public sealed interface Message {
     record LeaveGame() implements Request {}
 
     record RoomMember(String name, boolean host, boolean ready) {}
-    record RoomInfo(String code, String hostName, int targetScore, int playerCount) {}
+    record RoomInfo(String code, String hostName, int targetScore, String map, int playerCount) {
+        public RoomInfo(String code, String hostName, int targetScore, int playerCount) {
+            this(code, hostName, targetScore, DEFAULT_MAP, playerCount);
+        }
+    }
 
-    record RoomUpdate(String code, int targetScore, boolean isPublic,
+    record RoomUpdate(String code, int targetScore, boolean isPublic, String map,
                       boolean started, List<RoomMember> members) implements Reply {
         public RoomUpdate {
             members = List.copyOf(members);
+        }
+
+        public RoomUpdate(String code, int targetScore, boolean isPublic, boolean started, List<RoomMember> members) {
+            this(code, targetScore, isPublic, DEFAULT_MAP, started, members);
         }
     }
 
@@ -63,7 +88,11 @@ public sealed interface Message {
     record RoomFailed(String command, RoomFailReason reason) implements Reply {}
 
     /** 시작 승인. side는 방장 0, 게스트 1이다. 이어서 매 틱 STATE가 온다. */
-    record GameStart(String code, int side, int targetScore) implements Reply {}
+    record GameStart(String code, int side, int targetScore, String map) implements Reply {
+        public GameStart(String code, int side, int targetScore) {
+            this(code, side, targetScore, DEFAULT_MAP);
+        }
+    }
 
     /** 로비에 있는(방에 없는) 사람 목록. */
     record UserList(List<String> names) implements Reply {

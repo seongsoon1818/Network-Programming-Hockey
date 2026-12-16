@@ -1,9 +1,12 @@
 package hockey.client.ui;
 
+import hockey.client.model.MapNames;
 import hockey.client.model.RoomCodes;
 import hockey.client.model.RoomSettings;
 import hockey.client.model.RoomSummary;
 import hockey.client.net.Session;
+
+import hockey.common.physics.GameMap;
 
 import javax.swing.BorderFactory;
 import javax.swing.BoxLayout;
@@ -48,7 +51,8 @@ final class LobbyPanel extends JPanel {
          */
         void invite(String nickname);
 
-        void practice();
+        /** 서버 없이 연습 상대와 한다. */
+        void practice(GameMap map);
 
         void disconnect();
     }
@@ -63,6 +67,7 @@ final class LobbyPanel extends JPanel {
     private final JList<String> userList = new JList<>(userModel);
     private final JButton joinSelectedButton = new JButton("선택한 방 입장");
     private final JButton inviteButton = new JButton("초대");
+    private final MapBox practiceMap = new MapBox();
     private String myName = "";
 
     LobbyPanel(Actions actions) {
@@ -154,10 +159,14 @@ final class LobbyPanel extends JPanel {
 
     private JPanel buildFooter() {
         JButton practiceButton = new JButton("연습 모드");
-        practiceButton.addActionListener(e -> actions.practice());
+        practiceButton.addActionListener(e -> actions.practice(practiceMap.selected()));
+        JPanel practice = new JPanel(new FlowLayout(FlowLayout.RIGHT, 6, 0));
+        practice.add(new JLabel("연습 맵"));
+        practice.add(practiceMap);
+        practice.add(practiceButton);
         JPanel footer = new JPanel(new BorderLayout(12, 0));
         footer.add(statusLabel, BorderLayout.CENTER);
-        footer.add(practiceButton, BorderLayout.EAST);
+        footer.add(practice, BorderLayout.EAST);
         return footer;
     }
 
@@ -171,14 +180,19 @@ final class LobbyPanel extends JPanel {
         JComboBox<Integer> scoreBox = new JComboBox<>(RoomSettings.TARGET_SCORES.toArray(new Integer[0]));
         scoreBox.setSelectedItem(RoomSettings.DEFAULT.targetScore());
         JCheckBox publicBox = new JCheckBox("방 목록에 공개", RoomSettings.DEFAULT.isPublic());
+        MapBox mapBox = new MapBox();
+        mapBox.setSelectedItem(RoomSettings.DEFAULT.map());
         JPanel form = new JPanel(new GridLayout(0, 1, 0, 6));
         form.add(new JLabel("목표 점수"));
         form.add(scoreBox);
+        form.add(new JLabel("맵"));
+        form.add(mapBox);
         form.add(publicBox);
         int answer = JOptionPane.showConfirmDialog(this, form, "방 만들기",
                 JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE);
         if (answer == JOptionPane.OK_OPTION) {
-            actions.createRoom(new RoomSettings((Integer) scoreBox.getSelectedItem(), publicBox.isSelected()));
+            actions.createRoom(new RoomSettings((Integer) scoreBox.getSelectedItem(), publicBox.isSelected(),
+                    mapBox.selected()));
         }
     }
 
@@ -254,7 +268,7 @@ final class LobbyPanel extends JPanel {
     }
 
     private static final class RoomTableModel extends AbstractTableModel {
-        private static final String[] COLUMNS = {"방 코드", "방장", "목표 점수", "인원"};
+        private static final String[] COLUMNS = {"방 코드", "방장", "목표 점수", "맵", "인원"};
         private List<RoomSummary> rooms = List.of();
 
         @Override
@@ -279,6 +293,7 @@ final class LobbyPanel extends JPanel {
                 case 0 -> room.code();
                 case 1 -> room.hostName();
                 case 2 -> room.targetScore() + "점";
+                case 3 -> MapNames.label(room.map());
                 default -> room.playerCount() + "/" + RoomSummary.CAPACITY;
             };
         }

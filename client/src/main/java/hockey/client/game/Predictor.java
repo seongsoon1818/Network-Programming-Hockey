@@ -1,5 +1,6 @@
 package hockey.client.game;
 
+import hockey.common.physics.GameMap;
 import hockey.common.physics.GameState;
 import hockey.common.rules.MatchEngine;
 import hockey.common.rules.MatchSnapshot;
@@ -27,7 +28,7 @@ public final class Predictor {
 
     private final int me;
     private final MatchEngine predicted;
-    private final GameState view = new GameState();
+    private final GameState view;
     private final double[] inputX = new double[HISTORY];
     private final double[] inputY = new double[HISTORY];
     private long nextSeq;
@@ -38,9 +39,15 @@ public final class Predictor {
     private double lastCorrection = Double.NaN;
 
     public Predictor(int me, int targetScore) {
+        this(me, targetScore, GameMap.CLASSIC);
+    }
+
+    /** map은 서버가 GAME_START로 알려 준 경기장. 서버와 같은 맵이어야 같은 결과가 나온다. */
+    public Predictor(int me, int targetScore, GameMap map) {
         this.me = me;
         // 첫 서브를 정하는 난수는 의미 없다. 첫 서버 상태가 오면 통째로 덮어쓴다.
-        this.predicted = new MatchEngine(targetScore, new Random(0));
+        this.predicted = new MatchEngine(targetScore, map, new Random(0));
+        this.view = new GameState(map);
         opponentX = state().malletX[1 - me];
         opponentY = state().malletY[1 - me];
     }

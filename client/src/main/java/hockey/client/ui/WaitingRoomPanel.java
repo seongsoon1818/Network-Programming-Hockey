@@ -55,6 +55,7 @@ final class WaitingRoomPanel extends JPanel {
     private final SlotPanel[] slots = {new SlotPanel(this::confirmKick), new SlotPanel(this::confirmKick)};
     private final JComboBox<Integer> scoreBox = new JComboBox<>(RoomSettings.TARGET_SCORES.toArray(new Integer[0]));
     private final JCheckBox publicBox = new JCheckBox("방 목록에 공개");
+    private final MapBox mapBox = new MapBox();
     private final JButton readyButton = new JButton("준비");
     private final JButton startButton = new JButton("게임 시작");
     private final JButton inviteButton = new JButton("초대");
@@ -90,8 +91,11 @@ final class WaitingRoomPanel extends JPanel {
         JPanel settings = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
         settings.add(new JLabel("목표 점수"));
         settings.add(scoreBox);
+        settings.add(new JLabel("맵"));
+        settings.add(mapBox);
         settings.add(publicBox);
         scoreBox.addActionListener(e -> sendSettings());
+        mapBox.addActionListener(e -> sendSettings());
         publicBox.addActionListener(e -> sendSettings());
 
         JPanel center = new JPanel();
@@ -137,7 +141,9 @@ final class WaitingRoomPanel extends JPanel {
             }
             scoreBox.setSelectedItem(newRoom.settings().targetScore());
             publicBox.setSelected(newRoom.settings().isPublic());
+            mapBox.setSelectedItem(newRoom.settings().map());
             scoreBox.setEnabled(host && !newRoom.started());
+            mapBox.setEnabled(host && !newRoom.started());
             publicBox.setEnabled(host && !newRoom.started());
 
             // 방장은 준비 대신 시작 버튼을 쓴다.
@@ -216,7 +222,8 @@ final class WaitingRoomPanel extends JPanel {
         if (updating || room == null || !room.amHost()) {
             return;
         }
-        RoomSettings wanted = new RoomSettings((Integer) scoreBox.getSelectedItem(), publicBox.isSelected());
+        RoomSettings wanted = new RoomSettings((Integer) scoreBox.getSelectedItem(), publicBox.isSelected(),
+                mapBox.selected());
         if (!wanted.equals(room.settings())) {
             actions.changeSettings(wanted);
         }

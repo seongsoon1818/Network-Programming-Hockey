@@ -1,5 +1,6 @@
 package hockey.client.game;
 
+import hockey.common.physics.GameMap;
 import hockey.common.physics.GameState;
 import hockey.common.rules.MatchEngine.Phase;
 import hockey.common.rules.MatchSnapshot;
@@ -41,12 +42,16 @@ public final class NetworkMatch implements Match {
     private final int[] finalScore = new int[2];
 
     public NetworkMatch(int me, String myName, String opponentName, int targetScore, Link link) {
+        this(me, myName, opponentName, targetScore, GameMap.CLASSIC, link);
+    }
+
+    public NetworkMatch(int me, String myName, String opponentName, int targetScore, GameMap map, Link link) {
         this.me = me;
         this.names[me] = myName;
         this.names[1 - me] = opponentName;
         this.targetScore = targetScore;
         this.link = link;
-        this.predictor = new Predictor(me, targetScore);
+        this.predictor = new Predictor(me, targetScore, map);
     }
 
     @Override

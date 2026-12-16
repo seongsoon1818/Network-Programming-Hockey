@@ -1,5 +1,6 @@
 package hockey.client.game;
 
+import hockey.common.physics.GameMap;
 import hockey.common.physics.GameState;
 import hockey.common.rules.MatchEngine;
 import hockey.common.rules.MatchSnapshot;
@@ -34,6 +35,13 @@ public final class PredictorSelfTest {
         }
         Result asTop = run(1, 3, 3, false, 12);
         check(asTop.maxPuckError < EXACT, "1번 플레이어로도 일치: " + asTop.maxPuckError);
+        // 장애물이 있는 맵에서도 같은 맵으로 예측하면 서버와 일치한다.
+        for (GameMap map : new GameMap[] {GameMap.BUMPER, GameMap.FORTRESS}) {
+            for (int me = 0; me < 2; me++) {
+                Result r = run(map, me, 6, 3, false, 13 + me);
+                check(r.maxPuckError < EXACT, map + " 맵, " + me + "번: 예측 오차 " + r.maxPuckError);
+            }
+        }
 
         // 상대가 움직이면 오차가 생기지만, 예측 없이 마지막 서버 상태만 그릴 때보다 작아야 한다.
         System.out.println("  지연(왕복)  평균 오차(예측)  평균 오차(예측 없음)");
@@ -55,10 +63,14 @@ public final class PredictorSelfTest {
      * @param snapshotEvery 서버가 상태를 보내는 간격(틱). 3이면 20Hz.
      */
     private static Result run(int me, int latency, int snapshotEvery, boolean opponentMoves, long seed) {
+        return run(GameMap.CLASSIC, me, latency, snapshotEvery, opponentMoves, seed);
+    }
+
+    private static Result run(GameMap map, int me, int latency, int snapshotEvery, boolean opponentMoves, long seed) {
         Random random = new Random(seed);
-        MatchEngine engine = new MatchEngine(99, new Random(seed));
+        MatchEngine engine = new MatchEngine(99, map, new Random(seed));
         GameState server = engine.state();
-        Predictor predictor = new Predictor(me, 99);
+        Predictor predictor = new Predictor(me, 99, map);
         ArrayDeque<Snapshot> inFlight = new ArrayDeque<>();
         GameState lastReceived = new GameState();
 
@@ -90,12 +102,12 @@ public final class PredictorSelfTest {
                 // 사람 흉내: 0.25초마다 퍽 근처 또는 임의 위치를 겨눈다.
                 GameState seen = predictor.predicted();
                 boolean chase = random.nextBoolean();
-                myX = chase ? seen.puckX : random.nextDouble() * FIELD_WIDTH;
-                myY = chase ? seen.puckY : random.nextDouble() * FIELD_HEIGHT;
+                myX = chase ? seen.puckX : random.nextDouble() * map.width();
+                myY = chase ? seen.puckY : random.nextDouble() * map.height();
                 if (opponentMoves) {
                     boolean oppChase = random.nextBoolean();
-                    oppX = oppChase ? server.puckX : random.nextDouble() * FIELD_WIDTH;
-                    oppY = oppChase ? server.puckY : random.nextDouble() * FIELD_HEIGHT;
+                    oppX = oppChase ? server.puckX : random.nextDouble() * map.width();
+                    oppY = oppChase ? server.puckY : random.nextDouble() * map.height();
                 }
             }
             inputX[tick] = myX;
