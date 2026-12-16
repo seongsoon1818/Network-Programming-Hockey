@@ -1,7 +1,5 @@
 package hockey.client.game;
 
-import hockey.common.protocol.Message.MatchStatus;
-
 import hockey.common.physics.GameMap;
 import hockey.common.physics.GameState;
 import hockey.common.rules.MatchEngine.Phase;
@@ -36,8 +34,6 @@ public final class NetworkMatch implements Match {
     private MatchSnapshot latest;
     private boolean over;
     private boolean left;
-    private boolean reconnecting;
-    private int resumeSeconds = MatchStatus.PLAYING;
     /** 승패 없이 끝남(연결 끊김 등). 화면에 띄울 글씨. */
     private String abortedTitle;
     private String abortedDetail;
@@ -60,7 +56,7 @@ public final class NetworkMatch implements Match {
 
     @Override
     public void tick(double targetX, double targetY) {
-        if (isFinished() || left || reconnecting || resumeSeconds != MatchStatus.PLAYING) {
+        if (isFinished() || left) {
             return;
         }
         long seq = predictor.tick(targetX, targetY);
@@ -76,28 +72,10 @@ public final class NetworkMatch implements Match {
         if (isFinished()) {
             return;
         }
-        latest = snapshot;
-        if (resumeSeconds != MatchStatus.PLAYING) {
-            predictor.freeze(snapshot);
-            return;
-        }
         predictor.onSnapshot(snapshot, ackSeq);
+        latest = snapshot;
         // 서버가 아직 반영하지 않은 내 입력 개수 = 입력을 보내고 결과를 받기까지 걸린 틱 수
         stats.record(ackSeq < 0 ? -1 : predictor.inputCount() - 1 - ackSeq, predictor.lastCorrection());
-    }
-
-    public void onReconnectWaiting() {
-        reconnecting = true;
-        if (latest != null) {
-            predictor.freeze(latest);
-        }
-    }
-
-    public void onMatchStatus(int seconds) {
-        resumeSeconds = seconds;
-        if (latest != null) {
-            predictor.freeze(latest);
-        }
     }
 
     /** 지연·보정 측정값. */
@@ -206,15 +184,6 @@ public final class NetworkMatch implements Match {
         if (abortedTitle != null) {
             return abortedTitle;
         }
-        if (reconnecting) {
-            return "재접속 중";
-        }
-        if (resumeSeconds == MatchStatus.WAITING) {
-            return "연결 대기 중";
-        }
-        if (resumeSeconds > 0) {
-            return Integer.toString(resumeSeconds);
-        }
         if (latest == null) {
             return "대기 중";
         }
@@ -232,12 +201,6 @@ public final class NetworkMatch implements Match {
         if (abortedTitle != null) {
             return abortedDetail;
         }
-        if (reconnecting || resumeSeconds == MatchStatus.WAITING) {
-            return "연결이 복구되면 경기를 이어갑니다";
-        }
-        if (resumeSeconds > 0) {
-            return "경기 재개";
-        }
         if (latest == null) {
             return "서버가 경기를 시작하기를 기다립니다";
         }
@@ -246,7 +209,7 @@ public final class NetworkMatch implements Match {
 
     @Override
     public String hint() {
-        if (isFinished() || latest == null || reconnecting || resumeSeconds != MatchStatus.PLAYING) {
+        if (isFinished() || latest == null) {
             return null;
         }
         return MatchText.holdHint(me, latest.phase(), latest.holdSide(), latest.holdTicksLeft());

@@ -24,18 +24,6 @@ public sealed interface Message {
 
     record Hello(String nickname) implements Request {}
 
-    record Ping() implements Request {}
-    record Reconnect(String token) implements Request {}
-
-    record Pong() implements Reply {}
-    record ReconnectFailed(boolean retryable) implements Reply {}
-
-    /** -1은 접속 대기, 1~3은 재개까지 남은 초, 0은 재개. */
-    record MatchStatus(int seconds) implements Reply {
-        public static final int WAITING = -1;
-        public static final int PLAYING = 0;
-    }
-
     /** 의도적 종료. 서버는 이 메시지를 받으면 연결을 정리한다. */
     record Quit() implements Request {}
 

@@ -1,7 +1,6 @@
 package hockey.client.game;
 
 import hockey.common.physics.GameState;
-import hockey.common.protocol.Message.MatchStatus;
 import hockey.common.rules.MatchEngine;
 import hockey.common.rules.MatchEngine.Phase;
 import hockey.common.rules.MatchSnapshot;
@@ -31,29 +30,7 @@ public final class NetworkMatchSelfTest {
         iLeave();
         roomUpdateEndsGameWithoutGameOver();
         abortStopsTheGame();
-        pauseStopsPredictionUntilResume();
         System.out.println("NetworkMatchSelfTest: 모두 통과");
-    }
-
-    private static void pauseStopsPredictionUntilResume() {
-        CountingLink link = new CountingLink();
-        NetworkMatch match = new NetworkMatch(0, "나", "상대", TARGET, link);
-        MatchSnapshot snapshot = new MatchEngine(TARGET, new Random(11)).snapshot();
-        match.onState(snapshot, -1);
-        match.tick(150, 800);
-        match.onMatchStatus(MatchStatus.WAITING);
-        match.onState(snapshot, -1);
-        match.tick(150, 800);
-        check(link.inputs == 1 && match.state().malletX[0] == snapshot.mallet0X(), "일시정지 중 입력과 예측 중지");
-        match.onMatchStatus(3);
-        match.tick(150, 800);
-        check(link.inputs == 1 && match.overlay().equals("3"), "재개 전 카운트다운");
-        match.onMatchStatus(MatchStatus.PLAYING);
-        match.tick(150, 800);
-        check(link.inputs == 2, "카운트다운 뒤 입력 재개");
-        match.onReconnectWaiting();
-        match.tick(150, 800);
-        check(link.inputs == 2 && "재접속 중".equals(match.overlay()), "재접속 중 입력 중지");
     }
 
     /** 끝까지 한 판. 입력 번호, 서브 자리에 멈춘 퍽(예측도 규칙을 따름), 점수, 승패를 확인한다. */
