@@ -22,6 +22,8 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Predicate;
 
+import static hockey.common.physics.PhysicsConstants.MALLET_RADIUS;
+
 /** 실제 서버 프로세스와 TCP로 검사한다. main을 직접 실행하며 실패하면 AssertionError로 끝난다. */
 public final class LobbySelfTest {
     public static void main(String[] args) throws Exception {
@@ -40,12 +42,13 @@ public final class LobbySelfTest {
             try {
                 registration(port);
                 waitingRoom(port);
+                mapSelection(port);
                 normalGame(port);
                 concurrentJoin(port);
                 disconnectCleanup(port);
                 invitations(port);
                 reconnectGame(port);
-                System.out.println("LobbySelfTest: 접속·방·경기·초대·재접속 모두 통과");
+                System.out.println("LobbySelfTest: 접속·방·맵·경기·초대·재접속 모두 통과");
             } finally {
                 server.destroy();
                 if (!server.waitFor(5, TimeUnit.SECONDS)) {
@@ -202,6 +205,93 @@ public final class LobbySelfTest {
             observer.send(new LeaveRoom());
             observer.failure("LEAVE_ROOM", RoomFailReason.NOT_IN_ROOM);
         }
+    }
+
+    private static void mapSelection(int port) throws Exception {
+        try (var heartbeats = Executors.newScheduledThreadPool(2);
+             Peer host = login(port, "맵방장"); Peer guest = login(port, "맵손님");
+             Peer observer = login(port, "맵관찰자")) {
+            observer.send(new ListRooms());
+            observer.next(RoomList.class);
+            host.send(new CreateRoom(5, true, "UNKNOWN"));
+            host.failure(Protocol.CREATE_ROOM, RoomFailReason.INVALID_SETTINGS);
+            host.send(new CreateRoom(5, true, "BUMPER"));
+            RoomUpdate room = host.next(RoomUpdate.class);
+            String code = room.code();
+            check(room.map().equals("BUMPER"), "방 생성 시 맵 저장");
+            observer.listWith(list -> list.rooms().stream().anyMatch(r -> r.code().equals(code) && r.map().equals("BUMPER")));
+            guest.send(new JoinRoom(code));
+            sameRoom(host, guest, r -> r.map().equals("BUMPER") && r.members().size() == 2);
+            guest.send(new Ready(true));
+            sameRoom(host, guest, r -> r.members().get(1).ready());
+
+            guest.send(new Settings(5, true, "FORTRESS"));
+            guest.failure(Protocol.SETTINGS, RoomFailReason.HOST_ONLY);
+            host.send(new Settings(5, true, "UNKNOWN"));
+            host.failure(Protocol.SETTINGS, RoomFailReason.INVALID_SETTINGS);
+            host.send(new Settings(5, true, "BUMPER"));
+            sameRoom(host, guest, r -> r.map().equals("BUMPER") && r.members().get(1).ready());
+            host.send(new Settings(5, true, "FORTRESS"));
+            sameRoom(host, guest, r -> r.map().equals("FORTRESS") && !r.members().get(1).ready());
+            observer.listWith(list -> list.rooms().stream().anyMatch(r -> r.code().equals(code) && r.map().equals("FORTRESS")));
+            host.send(new Start());
+            host.failure(Protocol.START, RoomFailReason.NOT_READY);
+
+            host.heartbeat(heartbeats);
+            ScheduledFuture<?> guestPing = guest.heartbeat(heartbeats);
+            startOnMap(host, guest, code, "FORTRESS");
+            State corner = moveMallet(host, 0, 710, 1130);
+            check(Math.abs(corner.snapshot().mallet0X() - 710) < 1 && Math.abs(corner.snapshot().mallet0Y() - 1130) < 1,
+                    "넓은 맵의 가로·세로 입력 범위 적용");
+            host.send(new Settings(5, true, "BUMPER"));
+            host.failure(Protocol.SETTINGS, RoomFailReason.STARTED);
+            guest.send(new LeaveGame());
+            host.next(GameOver.class);
+            guest.next(GameOver.class);
+            sameRoom(host, guest, r -> r.map().equals("FORTRESS") && !r.started());
+
+            host.send(new Settings(5, true, "BUMPER"));
+            sameRoom(host, guest, r -> r.map().equals("BUMPER"));
+            startOnMap(host, guest, code, "BUMPER");
+            State blocked = moveMallet(host, 0, 580, 780);
+            double distance = Math.hypot(blocked.snapshot().mallet0X() - 580, blocked.snapshot().mallet0Y() - 780);
+            check(distance >= 30 + MALLET_RADIUS - 1e-6 && distance < 30 + MALLET_RADIUS + 2,
+                    "서버가 원형 범퍼 바깥으로 말렛을 밀어냄");
+
+            guestPing.cancel(false);
+            guest.close();
+            check(host.next(MatchStatus.class).seconds() == MatchStatus.WAITING, "맵 경기 중 끊김 감지");
+            State frozen = host.next(State.class);
+            try (Peer replacement = new Peer(port)) {
+                replacement.send(new Reconnect(guest.token));
+                check(replacement.next(Welcome.class).token().equals(guest.token), "같은 게스트로 재접속");
+                check(replacement.next(RoomUpdate.class).map().equals("BUMPER"), "재접속 대기실 맵");
+                check(replacement.next(GameStart.class).equals(new GameStart(code, 1, 5, "BUMPER")), "재접속 경기 맵");
+                check(replacement.next(State.class).snapshot().equals(frozen.snapshot()), "재접속 시 기존 맵 경기의 틱과 좌표 보존");
+                replacement.send(new LeaveGame());
+                host.next(GameOver.class);
+                replacement.next(GameOver.class);
+                sameRoom(host, replacement, r -> r.map().equals("BUMPER") && !r.started());
+            }
+        }
+    }
+
+    private static void startOnMap(Peer host, Peer guest, String code, String map) throws IOException {
+        guest.send(new Ready(true));
+        sameRoom(host, guest, r -> r.members().get(1).ready());
+        host.send(new Start());
+        sameRoom(host, guest, r -> r.started() && r.map().equals(map));
+        check(host.next(GameStart.class).equals(new GameStart(code, 0, 5, map)), "방장의 경기 맵 " + map);
+        check(guest.next(GameStart.class).equals(new GameStart(code, 1, 5, map)), "게스트의 경기 맵 " + map);
+    }
+
+    private static State moveMallet(Peer host, int seq, double x, double y) throws IOException {
+        host.send(new Input(seq, x, y));
+        State state = host.stateWithAck(seq);
+        for (int i = 0; i < 30; i++) {
+            state = host.next(State.class);
+        }
+        return state;
     }
 
     private static void normalGame(int port) throws Exception {

@@ -1,5 +1,6 @@
 package org.example.server;
 
+import hockey.common.physics.GameMap;
 import hockey.common.protocol.Message.GameOver;
 import hockey.common.protocol.Message.GameOverReason;
 import hockey.common.protocol.Message.Input;
@@ -17,8 +18,6 @@ import java.util.concurrent.atomic.AtomicReferenceArray;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.Consumer;
 
-import static hockey.common.physics.PhysicsConstants.FIELD_HEIGHT;
-import static hockey.common.physics.PhysicsConstants.FIELD_WIDTH;
 import static hockey.common.physics.PhysicsConstants.TICK_RATE;
 
 /** 한 경기의 물리와 점수는 이 경기 스레드에서만 변경한다. */
@@ -28,6 +27,7 @@ final class GameRoom implements Runnable {
     private record Links(Link host, Link guest, boolean paused) {}
     private record PlayerInput(long epoch, Input input) {}
 
+    private final GameMap map;
     private final MatchEngine engine;
     private final Consumer<GameOver> onFinished;
     private final AtomicReferenceArray<PlayerInput> inputs = new AtomicReferenceArray<>(2);
@@ -43,7 +43,8 @@ final class GameRoom implements Runnable {
         links = new Links(new Link(room.host.connection, room.host.epoch),
                 new Link(room.guest.connection, room.guest.epoch), false);
         requestedLinks = links;
-        engine = new MatchEngine(room.targetScore, new Random());
+        map = room.map;
+        engine = new MatchEngine(room.targetScore, map, new Random());
         this.onFinished = onFinished;
         thread = new Thread(this, "game-" + room.code);
         thread.setDaemon(true);
@@ -67,7 +68,7 @@ final class GameRoom implements Runnable {
                 && Double.isFinite(input.x()) && Double.isFinite(input.y())) {
             // 공용 Physics가 각 진영을 제한한다. 먼저 좌표를 경기장 범위에 둔다.
             inputs.set(side, new PlayerInput(epoch, new Input(input.seq(),
-                    Math.clamp(input.x(), 0, FIELD_WIDTH), Math.clamp(input.y(), 0, FIELD_HEIGHT))));
+                    Math.clamp(input.x(), 0, map.width()), Math.clamp(input.y(), 0, map.height()))));
         }
     }
 

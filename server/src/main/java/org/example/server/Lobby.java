@@ -1,5 +1,6 @@
 package org.example.server;
 
+import hockey.common.physics.GameMap;
 import hockey.common.protocol.Message.*;
 import hockey.common.protocol.Nicknames;
 import hockey.common.protocol.Protocol;
@@ -204,7 +205,7 @@ final class Lobby implements Runnable {
         // 새 소켓은 경기 메타데이터를 받은 뒤에 첫 상태 스냅샷을 받는다.
         client.send(new Welcome(token));
         client.send(room.snapshot());
-        client.send(new GameStart(room.code, room.host == player ? 0 : 1, room.targetScore));
+        client.send(room.gameStart(room.host == player ? 0 : 1));
         updateGameConnections(room, now);
         publishUsers();
     }
@@ -214,16 +215,17 @@ final class Lobby implements Runnable {
             fail(player.connection, Protocol.CREATE_ROOM, RoomFailReason.ALREADY_IN_ROOM);
             return;
         }
-        if (!Room.validScore(request.targetScore())) {
+        GameMap map = GameMap.fromWire(request.map());
+        if (!Room.validScore(request.targetScore()) || map == null) {
             fail(player.connection, Protocol.CREATE_ROOM, RoomFailReason.INVALID_SETTINGS);
             return;
         }
-        openRoom(player, request.targetScore(), request.isPublic());
+        openRoom(player, request.targetScore(), request.isPublic(), map);
         publishMembership();
     }
 
-    private Room openRoom(PlayerSession player, int targetScore, boolean isPublic) {
-        Room room = new Room(newCode(), player, targetScore, isPublic);
+    private Room openRoom(PlayerSession player, int targetScore, boolean isPublic, GameMap map) {
+        Room room = new Room(newCode(), player, targetScore, isPublic, map);
         rooms.put(room.code, room);
         player.room = room;
         room.broadcast();
@@ -299,7 +301,7 @@ final class Lobby implements Runnable {
 
         boolean created = room == null;
         if (created) {
-            room = openRoom(sender, INVITE_ROOM_SCORE, false);
+            room = openRoom(sender, INVITE_ROOM_SCORE, false, GameMap.CLASSIC);
         }
         invitations.put(recipient, new PendingInvite(sender, recipient, room, System.nanoTime() + INVITE_NANOS));
         recipient.connection.send(new Invited(sender.nickname, INVITE_SECONDS));
@@ -423,13 +425,15 @@ final class Lobby implements Runnable {
             fail(player.connection, Protocol.SETTINGS, RoomFailReason.HOST_ONLY);
             return;
         }
-        if (!Room.validScore(request.targetScore())) {
+        GameMap map = GameMap.fromWire(request.map());
+        if (!Room.validScore(request.targetScore()) || map == null) {
             fail(player.connection, Protocol.SETTINGS, RoomFailReason.INVALID_SETTINGS);
             return;
         }
-        if (room.targetScore != request.targetScore() || room.isPublic != request.isPublic()) {
+        if (room.targetScore != request.targetScore() || room.isPublic != request.isPublic() || room.map != map) {
             room.targetScore = request.targetScore();
             room.isPublic = request.isPublic();
+            room.map = map;
             room.guestReady = false;
         }
         room.broadcast();
@@ -452,8 +456,8 @@ final class Lobby implements Runnable {
         room.host.lastSeen = room.guest.lastSeen = System.nanoTime();
         room.game = new GameRoom(room, result -> events.add(() -> finishGame(room, result)));
         room.broadcast();
-        room.host.connection.send(new GameStart(room.code, 0, room.targetScore));
-        room.guest.connection.send(new GameStart(room.code, 1, room.targetScore));
+        room.host.connection.send(room.gameStart(0));
+        room.guest.connection.send(room.gameStart(1));
         publishRooms();
         room.game.start();
     }
