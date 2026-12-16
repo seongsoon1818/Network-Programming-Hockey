@@ -122,11 +122,7 @@ final class Lobby implements Runnable {
                     publishMembership();
                 }
             }
-            case Kick m -> {
-                if (requireWaitingRoom(player, Protocol.KICK) != null) {
-                    fail(client, Protocol.KICK, RoomFailReason.UNKNOWN);
-                }
-            }
+            case Kick m -> kick(player, m.name());
             case Invite m -> invite(player, m.name());
             case InviteReply m -> replyToInvite(player, m);
             default -> throw new IllegalArgumentException("로비에서 처리할 수 없는 요청입니다.");
@@ -401,6 +397,26 @@ final class Lobby implements Runnable {
             return null;
         }
         return room;
+    }
+
+    private void kick(PlayerSession player, String name) {
+        Room room = requireWaitingRoom(player, Protocol.KICK);
+        if (room == null) {
+            return;
+        }
+        if (room.host != player) {
+            fail(player.connection, Protocol.KICK, RoomFailReason.HOST_ONLY);
+            return;
+        }
+        PlayerSession guest = room.guest;
+        if (guest == null || guest != playersByName.get(name.strip())) {
+            fail(player.connection, Protocol.KICK, RoomFailReason.NO_SUCH_USER);
+            return;
+        }
+
+        leaveRoom(guest);
+        guest.connection.send(new RoomLeft());
+        publishMembership();
     }
 
     private void setReady(PlayerSession player, boolean ready) {

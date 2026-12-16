@@ -42,13 +42,14 @@ public final class LobbySelfTest {
             try {
                 registration(port);
                 waitingRoom(port);
+                kickFromWaitingRoom(port);
                 mapSelection(port);
                 normalGame(port);
                 concurrentJoin(port);
                 disconnectCleanup(port);
                 invitations(port);
                 reconnectGame(port);
-                System.out.println("LobbySelfTest: 접속·방·맵·경기·초대·재접속 모두 통과");
+                System.out.println("LobbySelfTest: 접속·방·내보내기·맵·경기·초대·재접속 모두 통과");
             } finally {
                 server.destroy();
                 if (!server.waitFor(5, TimeUnit.SECONDS)) {
@@ -156,6 +157,8 @@ public final class LobbySelfTest {
             host.failure("START", RoomFailReason.STARTED);
             host.send(new Settings(5, true));
             host.failure("SETTINGS", RoomFailReason.STARTED);
+            host.send(new Kick("손님"));
+            host.failure(Protocol.KICK, RoomFailReason.STARTED);
             guest.send(new Ready(false));
             guest.failure("READY", RoomFailReason.STARTED);
             observer.send(new JoinRoom(code));
@@ -204,6 +207,47 @@ public final class LobbySelfTest {
                     .noneMatch(r -> r.code().equals(code)), "삭제된 방을 제외한 갱신 목록");
             observer.send(new LeaveRoom());
             observer.failure("LEAVE_ROOM", RoomFailReason.NOT_IN_ROOM);
+        }
+    }
+
+    private static void kickFromWaitingRoom(int port) throws Exception {
+        try (Peer host = login(port, "내보내기방장"); Peer guest = login(port, "KickGuest");
+             Peer observer = login(port, "로비관찰자")) {
+            observer.send(new ListRooms());
+            observer.next(RoomList.class);
+            observer.send(new Kick("KickGuest"));
+            observer.failure(Protocol.KICK, RoomFailReason.NOT_IN_ROOM);
+            host.send(new CreateRoom(7, true, "FORTRESS"));
+            String code = host.next(RoomUpdate.class).code();
+            guest.send(new JoinRoom(code));
+            sameRoom(host, guest, r -> r.members().size() == 2);
+            observer.listWith(list -> list.rooms().stream().anyMatch(r -> r.code().equals(code) && r.playerCount() == 2));
+            guest.send(new Ready(true));
+            sameRoom(host, guest, r -> r.members().get(1).ready());
+
+            guest.send(new Kick("내보내기방장"));
+            guest.failure(Protocol.KICK, RoomFailReason.HOST_ONLY);
+            host.send(new Kick("내보내기방장"));
+            host.failure(Protocol.KICK, RoomFailReason.NO_SUCH_USER);
+            host.send(new Kick("로비관찰자"));
+            host.failure(Protocol.KICK, RoomFailReason.NO_SUCH_USER);
+            host.send(new Kick("없는사람"));
+            host.failure(Protocol.KICK, RoomFailReason.NO_SUCH_USER);
+
+            host.send(new Kick(" kickguest "));
+            guest.next(RoomLeft.class);
+            RoomUpdate updated = host.next(RoomUpdate.class);
+            check(updated.equals(new RoomUpdate(code, 7, true, "FORTRESS", false,
+                    List.of(new RoomMember("내보내기방장", true, false)))), "방장·방 설정 유지 및 게스트 자리 비움");
+            observer.listWith(list -> list.rooms().stream().anyMatch(r -> r.code().equals(code) && r.playerCount() == 1));
+            observer.usersWith(names -> names.containsAll(List.of("KickGuest", "로비관찰자")));
+
+            host.send(new Kick("KickGuest"));
+            host.failure(Protocol.KICK, RoomFailReason.NO_SUCH_USER);
+            host.send(new Start());
+            host.failure(Protocol.START, RoomFailReason.NOT_READY);
+            guest.send(new JoinRoom(code));
+            sameRoom(host, guest, r -> r.code().equals(code) && r.members().size() == 2 && !r.members().get(1).ready());
         }
     }
 
